@@ -105,3 +105,11 @@ Append-only. A change adds a new entry that supersedes the old one.
 - Why: Brief matches the business grill; a yes starts technical design only, not building.
 - Affects: all BR, AC, UAT; next: phase 5 technical design in a separate dispatch
 - Status: active
+
+## BD-014 - 2026-12-12 - No prototype or video before technical design
+- Decision: Skip the clickable prototype and walkthrough video; go to technical design.
+- Options: (a) skip (recommended) (b) prototype and video first
+- Decided by: captain (via firstmate) - "skip" | Gate 0 (S0) second part, firstmate inbox 017
+- Why: The framework has no screens; scenarios can be checked by hand.
+- Affects: phase 3P skipped
+- Status: active
