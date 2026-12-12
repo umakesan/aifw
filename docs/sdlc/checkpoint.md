@@ -9,7 +9,7 @@ Size: project · UI: no
 Store: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state
 
 ## Approved artifacts (hash at approval)
-- (none approved yet)
+- S0 Gate 0 - business brief: docs/business/brief.md - sha256 fab3f70e5fae - approved 2026-12-12 16:15 IST by captain (via firstmate) via relay: "approved"
 
 ## Made so far
 - S0 board: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/boards/S0.html - sha256 ac7657f87b81
@@ -25,19 +25,19 @@ Plan units:
 - none yet
 In flight:
 - none
-Git (at last save): branch fm/aifw-framework-sdlc; last commit df80348 Add aifw framework business brief for Gate 0
+Git (at last save): branch fm/aifw-framework-sdlc; last commit ecf1c98 Record Gate 0 approval of the aifw framework brief
 
 ## Versions seen
 brainstorming 7.0.0, grill-me sha-74147eb6, pstack 0.9.184, impeccable 4.8.0
 
 ## Recent history
-- 2026-12-12 15:55 IST phase -> grilling-business
-- 2026-12-12 16:00 IST phase -> grilling-business
 - 2026-12-12 16:03 IST phase -> grilling-business
 - 2026-12-12 16:05 IST phase -> grilling-business
 - 2026-12-12 16:08 IST phase -> grilling-business
 - 2026-12-12 16:12 IST phase -> brief-written
 - 2026-12-12 16:13 IST phase -> gate-0
+- 2026-12-12 16:15 IST phase -> gate-0
+- 2026-12-12 16:15 IST approve S0 docs/business/brief.md by captain (via firstmate)
 - 2026-12-12 16:15 IST phase -> gate-0
 
 ## Resume
