@@ -145,3 +145,11 @@ Append-only. A change adds a new entry that supersedes the old one.
 - Why: Datalab is the reader RetailSync uses today. Handwriting can wait.
 - Affects: BR-6; AC-5.2, AC-6.1, AC-15.1; UAT-5.2, UAT-6.1, UAT-12.2, UAT-25.2; design sections 2 and 6
 - Status: requested; Gate 0 scope update pending
+
+## BD-019 - 2026-12-12 - Gate 0 approves the revised Vision release checks
+- Decision: Use the printed RetailSync invoice photos for English and Tamil Vision and replay the Datalab response for the invoice check. Defer handwritten photos. Approved brief SHA-256 00b05a69af438bea8f11c3c068aa77b9da45411b5314b66a96b494e98dbe1a9e.
+- Options: (n/a)
+- Decided by: captain (via firstmate) - "approve" | Gate 0 scope update, firstmate inbox 033; T7-1 confirmed in inbox 032
+- Why: Tests the RetailSync reader while preserving localized photo proof, the language check, and the 0-rupee cap.
+- Affects: BR-6; AC-5.2, AC-6.1, AC-15.1; UAT-5.2, UAT-6.1, UAT-12.2, UAT-25.2; design sections 2 and 6
+- Status: supersedes BD-018 and updates the scope of BD-013

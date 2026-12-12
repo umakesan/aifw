@@ -43,8 +43,8 @@ The Banking pilot and the other products are only simple examples that prove the
 
 - BR-5 Documents: the framework reads a document and returns each field with its proof: the document, the page and the exact words. (must)
   Said: approved slice, Gate 0 "yes" and Gate A "option 1" (2026-12-12).
-- BR-6 Vision: the framework reads a photo or a PDF (an invoice, a bank statement, a handwritten register) and returns each field with the place it was found. Vision uses an existing reading tool; we do not write our own. (must)
-  Said: "Vision must reuse an existing parser (Docling, Unstructured, LlamaParse or Datalab) behind Extractor" (captain clarification relayed by firstmate).
+- BR-6 Vision: the framework reads a photo or PDF of printed text, such as an invoice or bank statement, and returns each field with the place it was found. Vision reuses an existing reading tool. The RetailSync invoice example supports Datalab, the reading tool RetailSync uses today. (must)
+  Said: "Vision must reuse an existing parser (Docling, Unstructured, LlamaParse or Datalab) behind Extractor" and "DataLab is the primary thing that we use for retail sync so that is also something that we need to be able to do for this" (captain via firstmate).
 - BR-7 Voice: the framework runs a live phone call. It listens, knows when the caller stops, speaks the reply, and stops talking when the caller interrupts. (must)
   Said (captain re-posted table): "Runs a live phone call: listens, knows when the caller stops, speaks the reply, stops when the caller interrupts"
 - BR-8 Knowledge: the framework answers a question only from approved documents and shows the document and passage. When no approved document has the answer, it says it does not know. (must)
@@ -105,8 +105,8 @@ Each criterion is checked on our own computers with made-up data.
 - AC-3.1 Every simple prototype runs from start to end on our own computers with made-up data, with no step done by hand.
 - AC-4.1 A full run of every scenario sends 0 requests to paid services and uses 0 real customer records.
 - AC-5.1 For a made-up Indian bank statement, 100% of the returned fields show document, page and exact words, and each set of exact words is found on that page.
-- AC-5.2 For a made-up shop invoice, 100% of the returned fields show document, page and exact words.
-- AC-6.1 For a made-up photo of a handwritten Tamil savings register, every returned value shows the area of the photo where it was found; a value that cannot be read is marked "cannot read", not guessed.
+- AC-5.2 For a made-up shop invoice read through Datalab using recorded responses, 100% of the returned fields show document, page and exact words.
+- AC-6.1 For photos of made-up printed invoices in English and Tamil, every returned value shows the area of the photo where it was found. The result marks an unreadable value "cannot read".
 - AC-7.1 In a made-up Kannada phone call, the reply starts after the caller stops talking, and when the caller talks over the reply, the reply stops.
 - AC-8.1 For a question that an approved document answers, the answer names that document and passage.
 - AC-8.2 For a question that no approved document answers, the answer is "I do not know" (or the same in Tamil), with no invented answer.
@@ -152,13 +152,10 @@ A business person can run each one and check the result by eye.
 
 ### RetailSync: shop invoice (Documents, Vision)
 
-- UAT-5.2 (AC-5.2, AC-13.1) Given a made-up shop invoice, when RetailSync asks the framework to read it, then every returned field shows document, page and exact words.
+- UAT-5.2 (AC-5.2, AC-13.1) Given a made-up shop invoice and a recorded Datalab response, when RetailSync asks the framework to read it through Datalab, then every returned field shows document, page and exact words.
 - UAT-21.1 (AC-21.1) Given the invoice prototype uses one general AI model, when a person changes the setting to a different model (stood in by a recorded answer), then the prototype still returns fields with proof and no product code changed.
-
-### Sittilingi SHG: handwritten register photo (Vision)
-
-- UAT-6.1 (AC-6.1, AC-15.1) Given a made-up photo of a handwritten Tamil savings register, when Sittilingi asks the framework to read it, then each value shows its area of the photo, and a smudged value is marked "cannot read".
-- UAT-12.2 (AC-12.2) Given the register prototype uses only a quick call, when the shared kit is not installed, then the prototype still works.
+- UAT-6.1 (AC-6.1, AC-15.1) Given photos of made-up printed invoices in English and Tamil, one with an obscured value, when RetailSync asks the framework to read them, then each readable value shows its photo area and the obscured value is marked "cannot read".
+- UAT-12.2 (AC-12.2) Given the photo invoice prototype uses only a quick call, when the shared kit is absent, then the prototype still works.
 
 ### Vismaye Kalike: Kannada phone call (Voice)
 
@@ -189,18 +186,18 @@ A business person can run each one and check the result by eye.
 ### Effort target
 
 - UAT-25.1 (AC-25.1, AC-19.1) Given the finished framework, when a developer with an AI coding agent adds a new made-up document type (for example a purchase order) with its fields, checks and one sample, then it works within one working day and the framework's own files are unchanged.
-- UAT-25.2 (AC-25.2) Given the Sittilingi register prototype, when a person changes the photo-reading provider setting (stood in by a recorded answer), then the prototype still returns values with their photo areas and no code changed.
+- UAT-25.2 (AC-25.2) Given the RetailSync photo invoice prototype, when a person changes the photo-reading provider setting (stood in by a recorded answer), then the prototype still returns values with their photo areas and no code changed.
 
 ## Out of scope
 
 - Real customer data, real bank statements, real phone calls with real people, and paid AI services.
 - Going live in any product; each product decides that later.
 - Changes inside the product repositories (RetailSync, Sittilingi SHG, Vismaye Kalike, DoctorNet, Kinfold).
-- Kinfold prototype (a later release).
+- Kinfold prototype and the Sittilingi handwritten register photo (later releases).
 - Languages other than English, Tamil and Kannada.
 - A settings screen for non-developers.
 - Agents inside the framework.
-- The choice of exact tools for each part (decided in the technical design, phase 5, under BR-20 to BR-23).
+- Tool choices other than RetailSync invoice support for Datalab (decided in the technical design under BR-20 to BR-23).
 
 ## Open business decisions
 
@@ -208,9 +205,9 @@ A business person can run each one and check the result by eye.
 
 ## Assumptions (agent, my call - listed for Gate 0)
 
-- A-1 Vision does the reading of photos and PDFs; Documents is the shared result format with proof for each field. So the Banking statement and RetailSync invoice prototypes use both Documents and Vision, and the Sittilingi register prototype uses Vision on a photo.
+- A-1 Vision reads photos and PDFs. Documents provides the shared result with proof for each field. The Banking statement and RetailSync invoice prototypes use both parts.
 - A-2 Each simple prototype runs with the framework itself; no product repository changes in this release. The existing Banking pilot stays as the first caller.
-- A-3 Prototype mapping: Documents - Banking statement and RetailSync invoice; Vision - Sittilingi register photo; Voice - Vismaye Kalike Kannada call; Knowledge - DoctorNet volunteer guide; Policy and shared kit - Banking. (Approved "yes" at G-2, then made "very simple prototypes" by the captain's later words.)
-- A-4 The Tamil-and-English test for Vision and Knowledge uses the Sittilingi register (Tamil) and DoctorNet guide questions (English and Tamil).
+- A-3 Prototype mapping: Documents - Banking statement and RetailSync invoice; Vision - printed RetailSync invoice photo; Voice - Vismaye Kalike Kannada call; Knowledge - DoctorNet volunteer guide; Policy and shared kit - Banking. (Approved "yes" at G-2, then made "very simple prototypes" by the captain's later words.)
+- A-4 The English and Tamil test uses printed RetailSync invoice photos for Vision and DoctorNet guide questions for Knowledge.
 - A-5 Accuracy targets for real documents (how many fields must be right with no person's change) are set by each product before it goes live; this release measures proof and rules, not accuracy on real data.
 - A-6 When an outside service fails or is too slow, the product gets a clear failure result and nothing half-saved.
