@@ -153,3 +153,11 @@ Append-only. A change adds a new entry that supersedes the old one.
 - Why: Tests the RetailSync reader while preserving localized photo proof, the language check, and the 0-rupee cap.
 - Affects: BR-6; AC-5.2, AC-6.1, AC-15.1; UAT-5.2, UAT-6.1, UAT-12.2, UAT-25.2; design sections 2 and 6
 - Status: supersedes BD-018 and updates the scope of BD-013
+
+## BD-020 - 2026-12-12 - Gate A approves the framework design
+- Decision: Approve the design traced to the revised Gate 0 brief. Planning is a later dispatch. Design index SHA-256 cfd71a9d31699698ae877ce1cbba78a427bebf194981d71a9112f2d8829624d0.
+- Options: (n/a)
+- Decided by: captain (via firstmate) - "yes to both" | Gate A (S1), firstmate inbox 034
+- Why: The design covers the six parts and their acceptance checks, incorporates the builder-check changes, and keeps the release proof at 0 rupees.
+- Affects: Design sections 1–6 plus addendum; planning may proceed under a later dispatch.
+- Status: active
