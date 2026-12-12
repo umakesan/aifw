@@ -1,0 +1,314 @@
+"""Exercise the real Pipecat pipelines against task-local provider stand-ins."""
+
+import asyncio
+import base64
+import contextlib
+import json
+import os
+import socket
+import subprocess
+import unittest
+from io import BytesIO
+from time import perf_counter
+from wave import open as wave_open
+
+from examples.vismaye_call import CALLER, plan
+
+
+def _speech(text: str, sample_rate: int) -> bytes:
+    import audioop
+
+    wav = subprocess.check_output(["espeak-ng", "--stdout", "-v", "kn", text])
+    with wave_open(BytesIO(wav), "rb") as voice:
+        width, channels, rate, frames, _, _ = voice.getparams()
+        pcm = audioop.ratecv(
+            voice.readframes(frames), width, channels, rate, sample_rate, None
+        )[0]
+    stride = sample_rate // 50 * 2
+    voiced = [
+        offset
+        for offset in range(0, len(pcm), stride)
+        if audioop.rms(pcm[offset : offset + stride], 2) > 300
+    ]
+    return pcm[voiced[0] : voiced[-1] + stride] if voiced else pcm
+
+
+def _encode(audio: bytes) -> str:
+    return base64.b64encode(audio).decode("ascii")
+
+
+@unittest.skipUnless(
+    os.getenv("AIFW_RUN_VOICE") == "1", "Requires the isolated Linux voice runner"
+)
+class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
+    async def _run(self, mode: str):
+        import audioop
+
+        import uvicorn
+        from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+        from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+        from langchain_core.messages import AIMessage
+        from pydantic import SecretStr
+        from websockets.asyncio.client import connect
+
+        from aifw.core.models import ModelRoute, ModelRouter, Selection
+        from aifw.policy import DataRule, Policy, Route
+        from aifw.voice import PhoneLine, VoiceSession, VoiceSettings
+
+        app = FastAPI()
+        listen = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listen.bind(("127.0.0.1", 0))
+        address = f"ws://127.0.0.1:{listen.getsockname()[1]}"
+        listen.listen()
+        reply_audio = _speech("ಇದು ಕೇವಲ ಒಂದು ಕಲ್ಪಿತ ಉತ್ತರ", 24000) * 5
+        speech = _speech("ನನ್ನ ಹೆಸರು ಕಿರಣ", 8000)
+        more_speech = _speech("ಒಂದು ನಿಮಿಷ ದಯವಿಟ್ಟು", 8000)
+        reports: list[float] = []
+        cleared: list[float] = []
+        results = []
+        stt_events: list[str] = []
+        tts_events: list[str] = []
+
+        @app.websocket("/realtime")
+        async def realtime(ws: WebSocket):
+            await ws.accept()
+            counter = 0
+            speaking = False
+            quiet = 0
+            response: asyncio.Task | None = None
+
+            async def send(event_type, **fields):
+                nonlocal counter
+                counter += 1
+                await ws.send_json(
+                    {"type": event_type, "event_id": f"synthetic-{counter}", **fields}
+                )
+
+            async def reply():
+                for offset in range(0, len(reply_audio), 960):
+                    await send(
+                        "response.output_audio.delta",
+                        response_id="r1",
+                        item_id="assistant",
+                        output_index=0,
+                        content_index=0,
+                        delta=_encode(reply_audio[offset : offset + 960]),
+                    )
+                    await asyncio.sleep(0.02)
+
+            await send("session.created", session={"type": "realtime"})
+            try:
+                async for data in ws.iter_json():
+                    if data["type"] == "session.update":
+                        await send("session.updated", session={"type": "realtime"})
+                    elif data["type"] == "input_audio_buffer.append":
+                        voiced = audioop.rms(base64.b64decode(data["audio"]), 2) > 300
+                        quiet = 0 if voiced else quiet + 1
+                        if voiced and not speaking:
+                            speaking = True
+                            if response is not None:
+                                response.cancel()
+                            await send(
+                                "input_audio_buffer.speech_started",
+                                audio_start_ms=0,
+                                item_id="caller",
+                            )
+                        if speaking and quiet >= 10:
+                            speaking = False
+                            await send(
+                                "input_audio_buffer.speech_stopped",
+                                audio_end_ms=500,
+                                item_id="caller",
+                            )
+                            await send(
+                                "conversation.item.input_audio_transcription.completed",
+                                item_id="caller",
+                                content_index=0,
+                                transcript=CALLER,
+                            )
+                            if response is None:
+                                response = asyncio.create_task(reply())
+            except WebSocketDisconnect:
+                pass
+            finally:
+                if response is not None:
+                    response.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, RuntimeError):
+                        await response
+
+        @app.websocket("/stt")
+        async def stt(ws: WebSocket):
+            await ws.accept()
+            await ws.send_json({"event": "session.begin", "request_id": "synthetic"})
+            async for data in ws.iter_json():
+                stt_events.append(data.get("event", ""))
+                if data.get("event") == "speech_end":
+                    await ws.send_json(
+                        {
+                            "event": "transcript.final",
+                            "transcript": CALLER,
+                            "language_code": "kn-IN",
+                        }
+                    )
+                elif data.get("event") == "ping":
+                    await ws.send_json({"event": "pong"})
+
+        @app.websocket("/tts")
+        async def tts(ws: WebSocket):
+            await ws.accept()
+            try:
+                async for data in ws.iter_json():
+                    tts_events.append(data.get("type", ""))
+                    if data.get("type") == "text" and tts_events.count("text") == 1:
+                        for offset in range(0, len(reply_audio), 960):
+                            await ws.send_json(
+                                {
+                                    "type": "audio",
+                                    "data": {
+                                        "audio": _encode(
+                                            reply_audio[offset : offset + 960]
+                                        )
+                                    },
+                                }
+                            )
+                            await asyncio.sleep(0.02)
+                        await ws.send_json(
+                            {"type": "event", "data": {"event_type": "final"}}
+                        )
+            except (RuntimeError, WebSocketDisconnect):
+                pass
+
+        names = {
+            "exotel": "/phone",
+            "realtime": "/realtime",
+            "sarvam-stt": "/stt",
+            "sarvam-tts": "/tts",
+            "model": "/model",
+        }
+        rules = DataRule(services=set(names), countries={"local"}, max_keep_days=0)
+        policy = Policy(
+            {
+                key: Route(
+                    service=key,
+                    endpoint=address + suffix,
+                    countries={"local"},
+                    keeps_data_days=0,
+                )
+                for key, suffix in names.items()
+            },
+            {"call_audio": rules, "call_text": rules},
+        )
+        models = ModelRouter(
+            policy,
+            {"fixture": ModelRoute("openai", "model", "synthetic")},
+            {"voice.reply": Selection("fixture")},
+            {
+                "fixture": lambda: GenericFakeChatModel(
+                    messages=iter([AIMessage(content="ಇದು ಕೇವಲ ಒಂದು ಕಲ್ಪಿತ ಉತ್ತರ.")])
+                ),
+            },
+        )
+
+        @app.websocket("/phone")
+        async def phone(ws: WebSocket):
+            await ws.accept()
+            session = VoiceSession(
+                PhoneLine(ws, "synthetic-call", "synthetic-stream", address + "/phone"),
+                plan(),
+                policy,
+                models,
+                VoiceSettings(
+                    mode=mode,
+                    realtime_key=SecretStr("fixture"),
+                    sarvam_key=SecretStr("fixture"),
+                    max_call_seconds=12,
+                ),
+            )
+            results.append(await session.run())
+
+        server = uvicorn.Server(
+            uvicorn.Config(app, log_level="warning", access_log=False)
+        )
+        server_task = asyncio.create_task(server.serve(sockets=[listen]))
+        try:
+            async with asyncio.timeout(20):
+                while not server.started:
+                    await asyncio.sleep(0.01)
+                async with connect(address + "/phone", proxy=None) as phone_client:
+
+                    async def receive():
+                        async for message in phone_client:
+                            event = json.loads(message)
+                            if event["event"] == "media":
+                                reports.append(perf_counter())
+                            elif event["event"] == "clear":
+                                cleared.append(perf_counter())
+
+                    async def send(audio: bytes):
+                        for offset in range(0, len(audio), 320):
+                            await phone_client.send(
+                                json.dumps(
+                                    {
+                                        "event": "media",
+                                        "stream_sid": "synthetic-stream",
+                                        "media": {
+                                            "payload": _encode(
+                                                audio[offset : offset + 320]
+                                            )
+                                        },
+                                    }
+                                )
+                            )
+                            await asyncio.sleep(0.02)
+
+                    receiver = asyncio.create_task(receive())
+                    try:
+                        await asyncio.sleep(0.45)
+                        await send(speech)
+                        end_of_turn = perf_counter()
+                        for _ in range(8):
+                            await send(bytes(3200))
+                            if reports:
+                                break
+                        for _ in range(300):
+                            if reports:
+                                break
+                            await asyncio.sleep(0.01)
+                        self.assertTrue(
+                            reports,
+                            f"No reply. Sarvam events {stt_events} and {tts_events}",
+                        )
+                        self.assertGreaterEqual(reports[0], end_of_turn - 0.02)
+                        interruption = perf_counter()
+                        await send(more_speech)
+                        await asyncio.sleep(0.3)
+                        self.assertTrue(cleared, f"{mode} never cleared outgoing audio")
+                        clear = next(
+                            (event for event in cleared if event >= interruption), None
+                        )
+                        self.assertIsNotNone(
+                            clear, f"{mode} never cleared after the second turn"
+                        )
+                        self.assertLessEqual(clear - interruption, 0.3)
+                        self.assertLessEqual(max(reports), clear + 0.03)
+                        print(
+                            f"{mode}: reply begins after the turn and clears in {(clear - interruption) * 1000:.0f} ms"
+                        )
+                    finally:
+                        receiver.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await receiver
+                async with asyncio.timeout(4):
+                    while not results:
+                        await asyncio.sleep(0.01)
+                self.assertEqual(results[0].mode, mode)
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(server_task, 6)
+            listen.close()
+
+    async def test_realtime_turn_and_interruption(self):
+        await self._run("live")
+
+    async def test_step_turn_and_interruption(self):
+        await self._run("step")
