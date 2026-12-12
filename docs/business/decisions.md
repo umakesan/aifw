@@ -137,3 +137,11 @@ Append-only. A change adds a new entry that supersedes the old one.
 - Why: A check can take days and must survive updates; matches Design C.
 - Affects: section 5; UAT-12.1
 - Status: active
+
+## BD-018 - 2026-12-12 - Vision release scope request from the builder check
+- Decision: Defer the handwritten register prototype and support the Datalab reader in the RetailSync invoice prototype with recorded responses. Use the Gate 0 scope update to confirm the printed invoice photo checks in English and Tamil.
+- Options: (n/a)
+- Decided by: captain (via firstmate) - "Option one sounds good but DataLab is the primary thing that we use for retail sync so that is also something that we need to be able to do for this. Then I think that new one is Gemini that tried for Google Watch. For a lot of this handwritten photos, we can ignore for now. Moment, so we can ignore this for now." | T7-1, firstmate inbox 031; interpretation from firstmate
+- Why: Datalab is the reader RetailSync uses today. Handwriting can wait.
+- Affects: BR-6; AC-5.2, AC-6.1, AC-15.1; UAT-5.2, UAT-6.1, UAT-12.2, UAT-25.2; design sections 2 and 6
+- Status: requested; Gate 0 scope update pending
