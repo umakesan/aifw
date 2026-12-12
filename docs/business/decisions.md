@@ -161,3 +161,11 @@ Append-only. A change adds a new entry that supersedes the old one.
 - Why: The design covers the six parts and their acceptance checks, incorporates the builder-check changes, and keeps the release proof at 0 rupees.
 - Affects: Design sections 1–6 plus addendum; planning may proceed under a later dispatch.
 - Status: active
+
+## BD-021 - 2026-12-12 - Gate B approves the framework build plan
+- Decision: Approve the ten-unit local build plan and its zero-rupee proof. Plan SHA-256 7960b7add3b2e37336b1cfbd2d57d8fd231f84935466e5607238460cc99fad91. Implementation, installs and live product changes await separate authorization.
+- Options: (n/a)
+- Decided by: captain (via firstmate) - "approved" | Gate B (S2), firstmate inbox 036
+- Why: The plan orders dependencies and maps all 25 agreed scenarios to local checks with made-up data.
+- Affects: Units U01–U10, pre-check-in setup and acceptance proof
+- Status: active
