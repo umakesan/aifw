@@ -51,7 +51,7 @@ def complete_span(value: str, quote: str) -> bool:
     for match in re.finditer(r"(?<!\w)" + re.escape(span) + r"(?!\w)", text):
         before = text[: match.start()]
         after = text[match.end() :]
-        if span[0].isdigit() and (
+        if re.match(r"[+−\-₹$€£]?\s*\d", span) and (
             re.search(r"(?:\d[,.]|[+−\-₹$€£])$", before) or re.match(r"[,.]\d", after)
         ):
             continue

@@ -1,16 +1,18 @@
 """Select LangChain models by purpose and authorize each provider transport."""
 
 from collections.abc import Callable, Mapping
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from typing import TypedDict
 
 import httpx
 from langchain_core.language_models import BaseChatModel
 from langchain_core.runnables import Runnable, RunnableLambda
+from langchain_core.runnables.config import merge_configs
 from langsmith import tracing_context
 from pydantic import BaseModel, SecretStr
 
+from aifw.core.usage import Price, UsageMeter
 from aifw.policy import (
     Denied,
     GuardedAsyncTransport,
@@ -28,6 +30,7 @@ class ModelRoute:
     api_key: SecretStr | None = field(default=None, repr=False)
     account_id: str | None = None
     timeout_seconds: float = 30
+    price: Price | None = None
 
 
 @dataclass(frozen=True)
@@ -160,11 +163,13 @@ class ModelRouter:
         models: Mapping[str, ModelRoute],
         purposes: Mapping[str, Selection],
         fixtures: Mapping[str, Callable[[], BaseChatModel]] | None = None,
+        meter: UsageMeter | None = None,
     ):
         self.policy = policy
         self.models = dict(models)
         self.purposes = dict(purposes)
         self.fixtures = dict(fixtures or {})
+        self.meter = meter
 
     def _clients(
         self, name: str, data_class: str
@@ -213,6 +218,12 @@ class ModelRouter:
             async with async_:
                 yield _provider_chat(config, endpoint, sync, async_, transport)
 
+    def _measure(self, name: str, purpose: str):
+        if self.meter is None:
+            return nullcontext()
+        route = self.models[name]
+        return self.meter.measure(purpose, route.service, route.price)
+
     def _options(
         self, purpose: str, data_class: str, schema: type[BaseModel] | None
     ) -> Runnable:
@@ -222,8 +233,11 @@ class ModelRouter:
             def invoke(payload, config):
                 with (
                     self._chat(name, data_class) as model,
+                    self._measure(name, purpose) as usage,
                     tracing_context(enabled=False),
                 ):
+                    if usage is not None:
+                        config = merge_configs(config, {"callbacks": [usage]})
                     chain = (
                         model.with_structured_output(schema)
                         if schema is not None
@@ -233,7 +247,12 @@ class ModelRouter:
 
             async def ainvoke(payload, config):
                 async with self._achat(name, data_class) as model:
-                    with tracing_context(enabled=False):
+                    with (
+                        self._measure(name, purpose) as usage,
+                        tracing_context(enabled=False),
+                    ):
+                        if usage is not None:
+                            config = merge_configs(config, {"callbacks": [usage]})
                         chain = (
                             model.with_structured_output(schema)
                             if schema is not None
@@ -267,12 +286,23 @@ class ModelRouter:
         name = self.purposes[purpose].primary
 
         def stream(payload, config):
-            with self._chat(name, data_class) as model, tracing_context(enabled=False):
+            with (
+                self._chat(name, data_class) as model,
+                self._measure(name, purpose) as usage,
+                tracing_context(enabled=False),
+            ):
+                if usage is not None:
+                    config = merge_configs(config, {"callbacks": [usage]})
                 yield from model.stream(payload, config)
 
         async def astream(payload, config):
             async with self._achat(name, data_class) as model:
-                with tracing_context(enabled=False):
+                with (
+                    self._measure(name, purpose) as usage,
+                    tracing_context(enabled=False),
+                ):
+                    if usage is not None:
+                        config = merge_configs(config, {"callbacks": [usage]})
                     async for chunk in model.astream(payload, config):
                         yield chunk
 
