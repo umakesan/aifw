@@ -121,3 +121,11 @@ Append-only. A change adds a new entry that supersedes the old one.
 - Why: One toolset across parts; DoctorNet needs zero AI spend (firstmate reading: 'could not afford').
 - Affects: section 3; section 1.4 gets one Cloudflare provider entry; DoctorNet prototype
 - Status: active
+
+## BD-016 - 2026-12-12 - Voice: two call modes, GPT Live default for now
+- Decision: Voice has two call modes chosen by setting under one contract: live mode (OpenAI Realtime speech-to-speech inside Pipecat, default for now) and step mode (Sarvam speech-to-text, LangChain reply model, Sarvam text-to-speech). Live mode is the first direct-connector exception under rule C-3. Live mode processes outside India; the policy must allow it per data class before a call starts. Cost per minute is paid by the product; Kannada and English quality to be compared before going live.
+- Options: (a) Sarvam step pipeline only (first draft) (b) two modes, GPT Live default
+- Decided by: captain (via firstmate) - "It could be either one of them but I would like to, for now, use GPT Live for this." | phase 5, section 4, node C-6
+- Why: Captain prefers GPT Live; Vismaye could afford a model call; keep Sarvam as a switchable mode.
+- Affects: section 4, direct-connectors.md, UAT-7.1, UAT-9.1, UAT-22.1
+- Status: active
