@@ -129,3 +129,11 @@ Append-only. A change adds a new entry that supersedes the old one.
 - Why: Captain prefers GPT Live; Vismaye could afford a model call; keep Sarvam as a switchable mode.
 - Affects: section 4, direct-connectors.md, UAT-7.1, UAT-9.1, UAT-22.1
 - Status: active
+
+## BD-017 - 2026-12-12 - Wait for a person is an open item in the product's review list
+- Decision: A long job ends when the draft and its review mark are saved; the wait is an open item in the product's review list; the person's decision starts a second short LangGraph job for the final step (saved once). LangGraph interrupt stays available for short waits inside a job.
+- Options: (1) open item in the review list, two short LangGraph jobs (recommended) (2) one LangGraph job paused until the person answers
+- Decided by: captain (via firstmate) - "option 1" | phase 5, section 5, node T5-1
+- Why: A check can take days and must survive updates; matches Design C.
+- Affects: section 5; UAT-12.1
+- Status: active
