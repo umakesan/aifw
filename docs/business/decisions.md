@@ -113,3 +113,11 @@ Append-only. A change adds a new entry that supersedes the old one.
 - Why: The framework has no screens; scenarios can be checked by hand.
 - Affects: phase 3P skipped
 - Status: active
+
+## BD-015 - 2026-12-12 - Knowledge uses LangChain; free-tier model routes by setting
+- Decision: Knowledge reuses LangChain. A product can choose a free-tier model route as a setting (Cloudflare Workers AI via langchain-cloudflare; Vercel AI Gateway via langchain-openai base_url), for answer and embedding models, through the policy check. Real patient data on Cloudflare waits on the DoctorNet data-agreement decision.
+- Options: (a) LangChain (recommended) (b) LlamaIndex
+- Decided by: captain (via firstmate) - "yes but for doctor net they could afford model calls so we where looking cloudfare vercel as it was giving free for a certain limit will that be possible in this case" | phase 5, node T3-1
+- Why: One toolset across parts; DoctorNet needs zero AI spend (firstmate reading: 'could not afford').
+- Affects: section 3; section 1.4 gets one Cloudflare provider entry; DoctorNet prototype
+- Status: active
