@@ -127,6 +127,11 @@ class LocalPostgresTest(unittest.TestCase):
             review for review in store.open_reviews() if review.job_id == job_id
         )
         self.assertEqual(state["draft_revision"], review.revision)
+        with checkpointer(DSN) as saver:
+            saved = list(saver.list({"configurable": {"thread_id": job_id}}))
+        self.assertTrue(saved)
+        for item in saved:
+            self.assertNotIn("Closing 1050.00", repr(item.checkpoint))
 
         with ThreadPoolExecutor(max_workers=2) as team:
             decisions = list(

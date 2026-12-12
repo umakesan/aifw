@@ -1,0 +1,19 @@
+# aifw
+
+Shared AI capabilities that run inside a product's own Python service. Documents and Vision attach source quotes or regions to extracted fields. Knowledge answers from approved passages. Voice uses Pipecat and returns timed notes. Policy checks the configured service, endpoint, processing countries and retention before each outside send. The separate `aifw-langgraph` package runs long jobs in product-owned storage.
+
+## Local examples
+
+- Banking reads a synthetic digital statement with Docling, verifies its totals and opens a review. The kit uses local PostgreSQL to resume the job and save an approval once.
+- RetailSync reads synthetic invoice photos using responses replayed through the Datalab adapter. The English and Tamil examples return source regions, including an unreadable field. A generated TypeScript client reads a fixture invoice through the loopback service.
+- DoctorNet retrieves approved, case-scoped fixture guide passages from pgvector. A separate asset-backed check exercises the default local multilingual E5 model.
+- Vismaye Kalike sends made-up Kannada audio through the Pipecat and Exotel path. Linux fixture servers stand in for the outside speech and AI services.
+- The purchase order adds fields and instructions in developer files and uses the same extraction API.
+
+Use Python 3.11 or later and install only the needed project extras. For the main Python fixture suite, use `python scripts/prove.py` inside the project environment. The suite denies non-loopback sockets and reports unavailable checks as skips. `--require-all` makes skips fail the run. The [connector register](docs/direct-connectors.md) records why each direct integration is present.
+
+Configure `AIFW_TEST_PG_DSN` for a disposable PostgreSQL database with pgvector enabled. Set `AIFW_DOCLING_ASSETS` to the staged layout and OCR model directory for the photo reader check, and set `AIFW_E5_MODEL_DIR` and `AIFW_E5_REVISION` to the local E5 snapshot for the embedding check. The base Docling reader uses its native PDF text pipeline when no model assets are provided. The voice timing checks use `AIFW_RUN_VOICE=1` in a compatible Linux runner with Pipecat and `espeak-ng`.
+
+For the TypeScript proof, start the example service on loopback and run the generated client in `clients/typescript/` with Node 24. Its `generate` script reads the OpenAPI description emitted by `examples.retailsync_invoice.http_service:app`. The fixture headers in that service are test identities. Real products supply their own authentication and job storage.
+
+Prepare any dependencies and model weights separately from the tests. The examples use made-up records and audio and contact no paid providers. Live routes require product-owned configuration and explicit policy settings.
