@@ -1,0 +1,99 @@
+# Business decision log
+
+Append-only. A change adds a new entry that supersedes the old one.
+
+## BD-001 - 2026-12-12 - First release includes all six framework parts
+- Decision: The first framework release includes Documents, Vision, Voice, Knowledge, Policy and the optional LangGraph kit.
+- Options: (a) all six parts (b) Documents, Vision and Policy first, the rest in release two (recommended)
+- Decided by: captain (via firstmate) - "include all 6 parts" | phase 3, node G-1
+- Why: Captain's scope call; recommendation for a smaller first set not taken.
+- Affects: BR scope, all UAT sections
+- Status: active
+
+## BD-002 - 2026-12-12 - Proof product for each framework part
+- Decision: Documents: Banking (bank statement) and RetailSync (shop invoice). Vision: Sittilingi SHG (photo of a handwritten savings register). Voice: Vismaye Kalike (a phone call). Knowledge: DoctorNet (volunteer guide answers with source). Policy and the LangGraph kit: Banking. Kinfold in a later release.
+- Options: (a) the recommended mapping (b) another mapping
+- Decided by: captain (via firstmate) - "yes" | phase 3, node G-2
+- Why: Each product already has this need in its code or plans; one product per part keeps the first proof small.
+- Affects: UAT sections per part; Kinfold out of scope for this release
+- Status: active
+
+## BD-003 - 2026-12-12 - Definition of done for each framework part
+- Decision: A part is done when its proof product runs it end to end locally on synthetic data, each result shows its source, the policy check stops data before a not-allowed outside service, and automated tests pass. No real customer data, no paid AI services (0 rupees). Going live with real users is a later decision per product.
+- Options: (a) working locally with synthetic data (recommended) (b) running live with real users
+- Decided by: captain (via firstmate) - "local is working with synthetic data" | phase 3, node G-3
+- Why: Keeps the 0-rupee and no-real-data rules and gives a check a business person can watch.
+- Affects: all AC and UAT rows
+- Status: active
+
+## BD-004 - 2026-12-12 - Where LangChain, LangGraph and Pipecat are used
+- Decision: Use LangChain for all model calls and provider switching in every part. Use LangGraph through one shared kit for every long job (steps, retries, waits for a person, resume after restart). A direct call goes through LangChain without LangGraph. Use Pipecat only for live call audio. Open follow-up: when to skip LangChain and call a provider directly (P-7).
+- Options: (a) LangGraph inside every part (b) one shared kit for long jobs, LangChain for all model calls (proposed by firstmate after C-2)
+- Decided by: captain (via firstmate) - "yes So yes but are there cases where we want to override LangChain also and do pure vanilla calls? That's the only other thing." | phase 3, node G-3b (captain input C-1, C-2)
+- Why: Do not rebuild what LangChain and LangGraph already do, and keep a direct call when a long job is not needed.
+- Affects: reuse-or-build requirement; LangGraph-use requirement; all parts
+- Status: active
+
+## BD-005 - 2026-12-12 - When a part may skip LangChain
+- Decision: Every call to a general AI model goes through LangChain by default. Special services that are not general AI models (OCR, PDF readers, speech, telephone) use a direct adapter. A general AI model may skip LangChain only when LangChain lacks a needed feature or is too slow, and the reason is recorded. All adapters return the same aifw result and pass the same evidence check and policy check.
+- Options: (a) the rule firstmate proposed (b) another rule
+- Decided by: captain (via firstmate) - "yes yes" | phase 3, node C-3 (follow-up to G-3b, P-7)
+- Why: Reuse LangChain for model calls while allowing direct adapters where LangChain does not fit, with a recorded reason.
+- Affects: reuse-or-build requirement; P-7
+- Status: active
+
+## BD-006 - 2026-12-12 - Every answer shows where it came from
+- Decision: Vision shows the page or the area of the photo. Voice shows the moment in the call. Knowledge shows the approved document and passage, and says it does not know when no approved document has the answer. Documents already shows document, page and exact words.
+- Options: (a) yes, every part (recommended) (b) Documents only
+- Decided by: captain (via firstmate) - "yes" | phase 3, node G-4
+- Why: Same rule as the approved Documents slice; an unsourced health answer is a risk.
+- Affects: evidence requirement; AC and UAT rows for Vision, Voice, Knowledge
+- Status: active
+
+## BD-007 - 2026-12-12 - Goal is the framework; use cases are very simple prototypes
+- Decision: The goal is to get the framework right. Each consumer use case is a very simple prototype on made-up data; not every product needs to be present. Amends BD-002 and BD-003.
+- Options: (a) simple prototypes prove the framework (b) each product integrates the framework
+- Decided by: captain (via firstmate) - "The goal of this exercise, again, is to get the framework right and each of these use cases can be very simple prototypes. I'm not even looking for each of them to be present." | phase 3, node C-4 (with G-5)
+- Why: Captain's scope clarification.
+- Affects: BD-002, BD-003, all UAT rows
+- Status: amends BD-002, BD-003
+
+## BD-008 - 2026-12-12 - Languages for the first release
+- Decision: English and Tamil; Kannada for the Voice part (provisional until firstmate confirms the dictated word). Only as far as the framework is affected.
+- Options: (a) English, Tamil and Tamil-English mix (recommended) (b) English and Tamil, plus Kannada for Voice
+- Decided by: captain (via firstmate) - "This language question: if it's relevant to the framework, then English and Tamil is good enough. For Vismaye Kalike, the wise agent is doing Canada." | phase 3, node G-5
+- Why: Captain's call; Kannada reading of 'Canada' supported by vismaye-kalike app.py:31 and ai_engine.py:51.
+- Affects: language requirement; Voice and Vision UAT rows
+- Status: active
+
+## BD-009 - 2026-12-12 - Languages confirmed
+- Decision: English and Tamil for the framework; Kannada for the Voice part (Vismaye Kalike). Confirmed.
+- Options: (a) confirm Kannada (b) other
+- Decided by: captain (via firstmate) - "yes" | phase 3, node G-5 (firstmate inbox 012)
+- Why: 'Canada' was dictation for Kannada.
+- Affects: language requirement
+- Status: supersedes BD-008
+
+## BD-010 - 2026-12-12 - Framework does not keep customer content
+- Decision: The framework hands every result back to the product; the product decides what to keep and for how long. The framework's own records hold only times, counts, costs and reason codes, never photos, recordings or text.
+- Options: (a) hand results back only (recommended) (b) framework keeps content
+- Decided by: captain (via firstmate) - "yes" | phase 3, node G-6
+- Why: Each product owns keep-and-delete rules; statements and health questions are sensitive.
+- Affects: privacy requirement; UAT rows on records
+- Status: active
+
+## BD-011 - 2026-12-12 - Cost per product and spending limit are nice to have
+- Decision: Recording AI cost per product and a monthly spending limit per product are 'should' (nice to have), not 'must', in the first release.
+- Options: (a) must, both (recommended) (b) nice to have
+- Decided by: captain (via firstmate) - "nice to have capability" | phase 3, node G-7
+- Why: Captain's priority call.
+- Affects: BR for cost; its AC and UAT rows marked should
+- Status: active
+
+## BD-012 - 2026-12-12 - Effort targets for the framework
+- Decision: A developer with an AI coding agent adds a new document type (its fields, its checks and one made-up sample) in one working day, with no change to the framework itself. Changing a part to a different AI provider needs only a setting change, no code change.
+- Options: (a) both targets (recommended) (b) other targets
+- Decided by: captain (via firstmate) - "yes" | phase 3, node G-8
+- Why: Answers the 'reinventing the wheel' concern: new uses and provider changes must be cheap.
+- Affects: BR-25, AC-25.1, AC-21.1, UAT-25.1, UAT-21.1
+- Status: active
