@@ -16,6 +16,7 @@ import datetime as dt
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -34,8 +35,12 @@ SECRET_PATTERNS = [
 
 
 def sh(cmd):
-    r = subprocess.run(cmd, shell=True, cwd=ROOT, capture_output=True, text=True)
-    return r.returncode, (r.stdout + r.stderr).strip()
+    args = shlex.split(cmd) if isinstance(cmd, str) else cmd
+    try:
+        result = subprocess.run(args, cwd=ROOT, capture_output=True, text=True)
+    except FileNotFoundError:
+        return 127, f"Command not found: {args[0]}"
+    return result.returncode, (result.stdout + result.stderr).strip()
 
 
 def tail(text, n=6):
@@ -87,7 +92,14 @@ def check_secrets(fast):
 
 def check_deps():
     if shutil.which("osv-scanner"):
-        code, out = sh("osv-scanner scan source -r .")
+        lockfiles = (ROOT / "uv.lock", ROOT / "clients/typescript/package-lock.json")
+        missing = [str(lock.relative_to(ROOT)) for lock in lockfiles if not lock.is_file()]
+        if missing:
+            return [("dependencies (osv-scanner)", NOTRUN, f"Missing lockfiles: {missing}")]
+        args = ["osv-scanner", "scan", "source", "--offline", "--offline-vulnerabilities"]
+        for lock in lockfiles:
+            args.extend(["--lockfile", str(lock)])
+        code, out = sh(args)
         return [("dependencies (osv-scanner)", PASS if code == 0 else BLOCK, tail(out))]
     out = []
     if (ROOT / "package-lock.json").exists():
@@ -118,9 +130,10 @@ def check_sast():
 
 
 def check_licenses(cfg):
-    lock = ROOT / "package-lock.json"
+    project = ROOT / "clients/typescript"
+    lock = project / "package-lock.json"
     if not lock.exists():
-        return [("licences", NA if not (ROOT / "package.json").exists() else NOTRUN, "no package-lock.json")]
+        return [("licences", NOTRUN, "clients/typescript/package-lock.json is missing")]
     lic = cfg.get("licenses", {})
     allow = set(lic.get("allow", []))
     deny = set(lic.get("deny", []))
@@ -132,7 +145,7 @@ def check_licenses(cfg):
         name = path.split("node_modules/")[-1]
         val = meta.get("license")
         if not val:
-            pj = ROOT / path / "package.json"
+            pj = project / path / "package.json"
             if pj.exists():
                 val = json.loads(pj.read_text()).get("license")
         val = val if isinstance(val, str) else None
