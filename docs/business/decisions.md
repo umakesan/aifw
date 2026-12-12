@@ -97,3 +97,11 @@ Append-only. A change adds a new entry that supersedes the old one.
 - Why: Answers the 'reinventing the wheel' concern: new uses and provider changes must be cheap.
 - Affects: BR-25, AC-25.1, AC-21.1, UAT-25.1, UAT-21.1
 - Status: active
+
+## BD-013 - 2026-12-12 - Gate 0 approved: aifw framework business brief
+- Decision: Business brief docs/business/brief.md at commit df80348, sha256 fab3f70e5fae948bf7c9c6b16b7f55ff22e7e73e02dfe22e060a7aa830862389, approved. 25 requirements; BR-24 (cost per product and spending limit) is a should item. Prototype and video answer still open.
+- Options: (a) approve (recommended) (b) change (c) park
+- Decided by: captain (via firstmate) - "approved" | Gate 0 (S0), firstmate inbox 016
+- Why: Brief matches the business grill; a yes starts technical design only, not building.
+- Affects: all BR, AC, UAT; next: phase 5 technical design in a separate dispatch
+- Status: active
