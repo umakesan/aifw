@@ -273,3 +273,43 @@ Append-only. A change adds a new entry that supersedes the old one.
 - Why: The pinned anthropic 2.20.0 accepts only httpx2 clients, so the route could not build its client
 - Affects: Anthropic provider route; tests/test_anthropic_route.py; proof venv gains the pinned Anthropic SDK
 - Status: active
+
+## BD-035 - 2026-12-14 - Seal Anthropic SDK debug logs from framework calls
+- Decision: Option A for issue I-6: add the sealed-records filter to anthropic._base_client and anthropic._response, with a DEBUG boundary test on the real Anthropic route; check how to turn the SDK OpenTelemetry content mode off for framework clients before building that part.
+- Options: A sealed-records filter and DEBUG test (recommended); B document that hosts must not turn on DEBUG
+- Decided by: captain (via firstmate) - ""1 A works" | Firstmate inbox 063 (key aifw-anthropic-sdk-logs)" | aifw/core/models.py _SealedRecords; issues.md I-6
+- Why: The SDK writes request options with customer text at DEBUG level
+- Affects: Anthropic route logging; tests
+- Status: active
+
+## BD-036 - 2026-12-14 - Keep the proof runner's connection guard until process exit
+- Decision: Option A for issue I-8: do not restore the socket functions; flush and exit inside the guard; add a runner self-test that a send from an exit handler is blocked and counted.
+- Options: A guard until exit plus self-test (recommended); B local endpoints required in tests
+- Decided by: captain (via firstmate) - ""4 A" | Firstmate inbox 063 (key aifw-proof-exit-egress)" | scripts/prove.py; tests/zero_egress.py; issues.md I-8
+- Why: A library thread sent a request at interpreter exit after the guard ended
+- Affects: Proof runner; UAT-4.1 evidence
+- Status: active
+
+## BD-037 - 2026-12-14 - Store Datalab conversion handles in a product-owned record
+- Decision: Option A for A19b (N6, I8, D8): a Conversions protocol keyed by the source binding digest, an optional conversions= keyword on DatalabReader, a reference Postgres implementation in the kit; the poll deadline is transient again.
+- Options: A Conversions record (recommended); B kit read intent, no public change
+- Decided by: captain (via firstmate) - ""5 A" | Firstmate inbox 063 (key aifw-datalab-conversion-handle)" | aifw/documents/readers.py; kit/aifw_langgraph/store.py; design 09 Third-round design delta
+- Why: A resumed job submitted and billed an accepted conversion again
+- Affects: DatalabReader public keyword; new Conversions protocol; kit store
+- Status: active
+
+## BD-038 - 2026-12-14 - A Policy row with no adopted tool and a stated reason meets UAT-20.1
+- Decision: Option A: the approved Policy reuse row (none adopted; OPA and Cedar considered and rejected, with the reason) meets UAT-20.1; the independent U10 author adjusts the assertion to accept a row that names no tool only when it gives a reason.
+- Options: A accept the row (recommended); B adopt an external policy tool
+- Decided by: captain (via firstmate) - ""2A" | Firstmate inbox 064 (key aifw-uat-20-1-policy-reuse)" | tests/acceptance/test_design.py test_uat_20_1; design reuse table
+- Why: Brief and approved design disagreed on whether every part must adopt a tool
+- Affects: UAT-20.1 assertion, by the U10 author only
+- Status: active
+
+## BD-039 - 2026-12-14 - Host traces of product-facing tool calls are product records
+- Decision: Option A for I-7: host traces of the framework's product-facing typed tools are the product's records; the independent U10 author narrows the UAT-14.1 trace check to runs the framework creates itself.
+- Options: A narrow the check (recommended); B seal tool runs from host callbacks
+- Decided by: captain (via firstmate) - ""3A" | Firstmate inbox 064 (key aifw-uat-14-1-tool-traces)" | tests/acceptance/test_release.py test_uat_14_1; issues.md I-7
+- Why: The tool outputs are results handed to the product's agent
+- Affects: UAT-14.1 trace check, by the U10 author only
+- Status: active

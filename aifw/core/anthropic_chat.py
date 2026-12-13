@@ -2,6 +2,8 @@
 
 from typing import Any
 
+import anthropic
+from anthropic import OpenTelemetryOptions
 from langchain_anthropic import ChatAnthropic
 from pydantic import PrivateAttr, SecretStr
 
@@ -47,6 +49,27 @@ def anthropic_chat(
     timeout: float,
 ) -> ChatAnthropic:
     sync, async_ = httpx2_clients(transport, endpoint, timeout)
+    # The SDK clients ignore the host's ANTHROPIC_OPEN_TELEMETRY* settings, which
+    # can put request content in span attributes: framework calls make no spans.
+    off = OpenTelemetryOptions(traces=False, propagation=False)
+    clients = (
+        anthropic.Anthropic(
+            api_key=key,
+            base_url=endpoint,
+            max_retries=0,
+            timeout=timeout,
+            open_telemetry=off,
+            http_client=sync,
+        ),
+        anthropic.AsyncAnthropic(
+            api_key=key,
+            base_url=endpoint,
+            max_retries=0,
+            timeout=timeout,
+            open_telemetry=off,
+            http_client=async_,
+        ),
+    )
     # mypy reads the pydantic aliases; the field names keep the SDK defaults.
     return _CumulativeUsage(  # type: ignore[call-arg]
         model=model,
@@ -55,7 +78,7 @@ def anthropic_chat(
         max_tokens=max_output_tokens,
         max_retries=0,
         cache=False,
-        http_client=sync,
-        http_async_client=async_,
+        client=clients[0],
+        async_client=clients[1],
         timeout=timeout,
     )

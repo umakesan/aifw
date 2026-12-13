@@ -301,6 +301,54 @@ class AnthropicRouteTest(unittest.TestCase):
             self.assertIsNone(refused.exception.__context__)
             self.assertIsNone(refused.exception.__cause__)
 
+    def test_sdk_debug_logs_and_telemetry_carry_no_content(self):
+        import logging
+
+        marker = "SYNTHETIC-CUSTOMER-7731"
+        records: list[str] = []
+
+        class Capture(logging.Handler):
+            def emit(self, record):
+                records.append(self.format(record) + repr(record.__dict__))
+
+        handler = Capture(level=logging.DEBUG)
+        root = logging.getLogger()
+        previous = root.level
+        root.addHandler(handler)
+        root.setLevel(logging.DEBUG)
+        self.addCleanup(root.setLevel, previous)
+        self.addCleanup(root.removeHandler, handler)
+        router = _router()
+        with Exchange(REPLY):
+            router.structured("test", "invoice", Total).invoke(marker)
+        with Exchange(STREAM):
+            list(router.chat_model("test", "invoice").stream(marker))
+        self.assertTrue(
+            logging.getLogger("anthropic._base_client").isEnabledFor(logging.DEBUG)
+        )
+        self.assertEqual([record for record in records if marker in record], [])
+
+        # A host that turns on the SDK's span content mode must not reach
+        # framework clients: they are built with spans and propagation off.
+        content_mode = {
+            "ANTHROPIC_OPEN_TELEMETRY": "true",
+            "ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE": "content",
+        }
+        with (
+            patch.dict("os.environ", content_mode),
+            Exchange(REPLY),
+            router._chat("writer", "invoice", "test", "made-up") as (model, _, _),
+        ):
+            for client in (model.client, model.async_client):
+                self.assertIsNotNone(client)
+                self.assertEqual(
+                    (
+                        client.open_telemetry["traces"]["enabled"],
+                        client.open_telemetry["propagation"],
+                    ),
+                    (False, False),
+                )
+
     def test_a_request_off_the_route_is_refused_before_it_leaves(self):
         import httpx2
 

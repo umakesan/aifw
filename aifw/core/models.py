@@ -469,10 +469,15 @@ class _SealedRecords(logging.Filter):
         return not _SEALED.get()
 
 
-# The tools parser logs the validation error, with the model's text, at max_tokens.
-logging.getLogger("langchain_core.output_parsers.openai_tools").addFilter(
-    _SealedRecords()
-)
+# Library loggers that write content during a call: the tools parser logs the
+# model's text at max_tokens, and the Anthropic SDK logs request options and
+# an unparsable reply at DEBUG.
+for _logger in (
+    "langchain_core.output_parsers.openai_tools",
+    "anthropic._base_client",
+    "anthropic._response",
+):
+    logging.getLogger(_logger).addFilter(_SealedRecords())
 
 
 def _ignore(*args: Any, **kwargs: Any) -> None:
