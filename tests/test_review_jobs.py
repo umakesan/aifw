@@ -269,6 +269,8 @@ class ReviewJobsTest(unittest.TestCase):
         from examples.replay import recorded
 
         original = statement_source()
+        failure = StepFailed("Groceries 100.00")  # type: ignore[arg-type]
+        self.assertEqual((failure.kind, str(failure)), ("failed", "failed"))
         changes = {
             "data class": replace(original, data_class="medical_record"),
             "payload": replace(original, payload=original.payload + b" "),
@@ -301,6 +303,29 @@ class ReviewJobsTest(unittest.TestCase):
                     run_job(graph, "job")
                 self.assertEqual(failure.exception.kind, "source_changed")
                 self.assertEqual(calls, [])
+
+    def test_a_source_changed_before_the_save_is_refused(self):
+        from dataclasses import replace
+
+        from aifw_langgraph import StepFailed
+
+        original = statement_source()
+        changed = replace(original, payload=original.payload + b" ")
+        loads = iter([original, original, original, changed])
+        store = MemoryReviewStore()
+        graph = document_job(
+            lambda job_id: next(loads),
+            statement_type(),
+            CountingReader(),
+            statement_models(),
+            store,
+            store,
+            InMemorySaver(),
+        )
+        with self.assertRaises(StepFailed) as failure:
+            run_job(graph, "job")
+        self.assertEqual(failure.exception.kind, "source_changed")
+        self.assertEqual(store.open_reviews(), [])
 
     def test_a_transient_reader_failure_is_retried_and_a_rejection_is_not(self):
         from aifw_langgraph import StepFailed

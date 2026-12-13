@@ -4,7 +4,7 @@ Their message is a fixed code. They never carry a cause or context, so
 customer text in the original error cannot travel with them.
 """
 
-from typing import Literal
+from typing import Literal, get_args
 
 StepFailure = Literal[
     "policy_denied",
@@ -15,6 +15,9 @@ StepFailure = Literal[
     "reader_failed",
     "failed",
 ]
+
+
+_KINDS = frozenset(get_args(StepFailure))
 
 
 class ModelOutputInvalid(ValueError):
@@ -28,9 +31,12 @@ class StepFailed(RuntimeError):
     """A durable job step failed; `retryable` says whether a rerun may succeed."""
 
     def __init__(self, kind: StepFailure, *, retryable: bool = False) -> None:
+        # Only a fixed code may travel; anything else becomes a plain failure.
+        known = kind in _KINDS
+        kind = kind if known else "failed"
         super().__init__(kind)
         self.kind = kind
-        self.retryable = retryable
+        self.retryable = known and retryable is True
 
     def __reduce__(self):
         return _rebuild, (self.kind, self.retryable)

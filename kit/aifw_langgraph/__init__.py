@@ -187,11 +187,20 @@ def retrying_job(steps: Sequence[tuple[str, Step]], saver: BaseCheckpointSaver) 
 
 
 def _save_steps(
-    doc_type: DocumentType[F], store: ReviewStore[Any], staging: Staging, step: str
+    doc_type: DocumentType[F],
+    store: ReviewStore[Any],
+    staging: Staging,
+    step: str,
+    verify: Callable[[str], object] | None = None,
 ) -> list[tuple[str, Step]]:
-    """Clear staging in its own step, so a restart of `save` still finds the draft."""
+    """Clear staging in its own step, so a restart of `save` still finds the draft.
+
+    `verify` runs first on every save attempt, including a restart.
+    """
 
     def save(job_id: str) -> JobState:
+        if verify is not None:
+            verify(job_id)
         draft = load_draft(doc_type, staging.staged(job_id, step))
         return {"draft_revision": store.save_draft(job_id, draft)}
 
@@ -247,7 +256,13 @@ def document_job(
             ("read", read),
             ("select", select),
             ("check", check),
-            *_save_steps(doc_type, store, staging, "check"),
+            *_save_steps(
+                doc_type,
+                store,
+                staging,
+                "check",
+                lambda job_id: located(job_id, sources(job_id)),
+            ),
         ],
         saver,
     )
