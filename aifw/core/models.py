@@ -180,15 +180,20 @@ def _provider_chat(
     if config.provider == "anthropic":
         from langchain_anthropic import ChatAnthropic
 
-        return ChatAnthropic(
+        from aifw.core.httpx2_bridge import httpx2_clients
+
+        assert key is not None
+        sync2, async2 = httpx2_clients(transport, endpoint, config.timeout_seconds)
+        # mypy reads the pydantic aliases; the field names keep the SDK defaults.
+        return ChatAnthropic(  # type: ignore[call-arg]
             model=config.model,
             base_url=endpoint,
-            api_key=config.api_key,
+            api_key=SecretStr(key),
             max_tokens=max_output_tokens,
             max_retries=0,
             cache=False,
-            http_client=sync,
-            http_async_client=async_,
+            http_client=sync2,
+            http_async_client=async2,
             timeout=config.timeout_seconds,
         )
     if config.provider == "google_genai":
