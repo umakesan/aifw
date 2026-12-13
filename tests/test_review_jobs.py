@@ -327,6 +327,46 @@ class ReviewJobsTest(unittest.TestCase):
         self.assertEqual(failure.exception.kind, "source_changed")
         self.assertEqual(store.open_reviews(), [])
 
+    def test_a_draft_staged_for_an_older_read_is_not_saved(self):
+        from dataclasses import replace
+
+        from aifw_langgraph import StepFailed
+
+        original = statement_source()
+        current = [original]
+        store = MemoryReviewStore()
+
+        def job(saver):
+            return document_job(
+                lambda job_id: current[0],
+                statement_type(),
+                CountingReader(),
+                statement_models(),
+                store,
+                staging,
+                saver,
+            )
+
+        class SecondWorker(MemoryReviewStore):
+            """After the first worker stages its draft, a second worker for the
+            same job reads the source, which has changed meanwhile."""
+
+            def stage(self, job_id: str, step: str, payload: str) -> None:
+                super().stage(job_id, step, payload)
+                if step == "check" and current[0] is original:
+                    current[0] = replace(original, payload=original.payload + b" ")
+                    job(InMemorySaver()).invoke(
+                        {"job_id": job_id},
+                        {"configurable": {"thread_id": job_id}},
+                        interrupt_after=["read"],
+                    )
+
+        staging = SecondWorker()
+        with self.assertRaises(StepFailed) as failure:
+            run_job(job(InMemorySaver()), "job")
+        self.assertEqual(failure.exception.kind, "source_changed")
+        self.assertEqual(store.open_reviews(), [])
+
     def test_a_transient_reader_failure_is_retried_and_a_rejection_is_not(self):
         from aifw_langgraph import StepFailed
 

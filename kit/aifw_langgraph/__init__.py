@@ -103,12 +103,14 @@ class _SourceBinding(BaseModel):
         )
 
 
-class _StagedRead(BaseModel):
+class _Bound(BaseModel):
+    """A step's staged output with the binding of the source it came from."""
+
     binding: _SourceBinding
-    locations: tuple[Proof, ...]
+    payload: str
 
 
-_STAGED_READ: TypeAdapter[_StagedRead] = TypeAdapter(_StagedRead)
+_LOCATIONS: TypeAdapter[tuple[Proof, ...]] = TypeAdapter(tuple[Proof, ...])
 
 
 @dataclass(frozen=True)
@@ -190,18 +192,16 @@ def _save_steps(
     doc_type: DocumentType[F],
     store: ReviewStore[Any],
     staging: Staging,
-    step: str,
-    verify: Callable[[str], object] | None = None,
+    staged_draft: Callable[[str], str],
 ) -> list[tuple[str, Step]]:
     """Clear staging in its own step, so a restart of `save` still finds the draft.
 
-    `verify` runs first on every save attempt, including a restart.
+    `staged_draft` loads the draft to save, and checks it on every save
+    attempt, including a restart.
     """
 
     def save(job_id: str) -> JobState:
-        if verify is not None:
-            verify(job_id)
-        draft = load_draft(doc_type, staging.staged(job_id, step))
+        draft = load_draft(doc_type, staged_draft(job_id))
         return {"draft_revision": store.save_draft(job_id, draft)}
 
     return [("save", save), ("clear", staging.drop_staged)]
@@ -218,38 +218,45 @@ def document_job(
 ) -> Job:
     """Read, select, check and save a job's document for review.
 
-    `sources` loads the job's document from the product's storage. The read
-    step stages the source's binding with its text; a later step that loads a
-    different source fails with `source_changed` before any model call.
+    `sources` loads the job's document from the product's storage. Each step
+    stages its output with the binding of the source it came from. A step
+    that loads a different source, or staged output from another, fails with
+    `source_changed` before any model call or save, so a draft is saved only
+    for the source its locations and candidates were read from.
     """
 
-    def located(job_id: str, source: SourceRef) -> tuple[Proof, ...]:
-        """The staged text, only while the job's source is the one that was read."""
-        staged = _STAGED_READ.validate_json(staging.staged(job_id, "read"))
-        if staged.binding != _SourceBinding.of(source):
+    def stage(job_id: str, step: str, source: SourceRef, payload: str) -> None:
+        bound = _Bound(binding=_SourceBinding.of(source), payload=payload)
+        staging.stage(job_id, step, bound.model_dump_json())
+
+    def staged(job_id: str, step: str, source: SourceRef) -> str:
+        """A step's output, only while it came from the job's current source."""
+        bound = _Bound.model_validate_json(staging.staged(job_id, step))
+        if bound.binding != _SourceBinding.of(source):
             raise StepFailed("source_changed")
-        return staged.locations
+        return bound.payload
+
+    def located(job_id: str, source: SourceRef) -> tuple[Proof, ...]:
+        return _LOCATIONS.validate_json(staged(job_id, "read", source))
 
     def read(job_id: str) -> None:
         source = sources(job_id)
-        staged = _StagedRead(
-            binding=_SourceBinding.of(source), locations=tuple(reader.read(source))
-        )
-        staging.stage(job_id, "read", staged.model_dump_json())
+        locations = tuple(reader.read(source))
+        stage(job_id, "read", source, _LOCATIONS.dump_json(locations).decode())
 
     def select(job_id: str) -> None:
         source = sources(job_id)
         candidates = select_fields(
             source, doc_type, located(job_id, source), models, "documents.extract"
         )
-        staging.stage(job_id, "select", candidates.model_dump_json())
+        stage(job_id, "select", source, candidates.model_dump_json())
 
     def check(job_id: str) -> None:
         source = sources(job_id)
         locations = located(job_id, source)
-        candidates = Candidates.model_validate_json(staging.staged(job_id, "select"))
+        candidates = Candidates.model_validate_json(staged(job_id, "select", source))
         draft = form_draft(source, doc_type, locations, candidates)
-        staging.stage(job_id, "check", draft.model_dump_json())
+        stage(job_id, "check", source, draft.model_dump_json())
 
     return retrying_job(
         [
@@ -260,8 +267,7 @@ def document_job(
                 doc_type,
                 store,
                 staging,
-                "check",
-                lambda job_id: located(job_id, sources(job_id)),
+                lambda job_id: staged(job_id, "check", sources(job_id)),
             ),
         ],
         saver,
@@ -286,7 +292,16 @@ def call_notes_job(
         staging.stage(job_id, "notes", draft.model_dump_json())
 
     return retrying_job(
-        [("notes", notes), *_save_steps(plan.goals, store, staging, "notes")], saver
+        [
+            ("notes", notes),
+            *_save_steps(
+                plan.goals,
+                store,
+                staging,
+                lambda job_id: staging.staged(job_id, "notes"),
+            ),
+        ],
+        saver,
     )
 
 
