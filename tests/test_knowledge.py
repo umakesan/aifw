@@ -148,6 +148,23 @@ class RemoteEmbeddingsTest(unittest.TestCase):
                 usage = sink.finish.call_args.args[-1]
                 self.assertEqual(reconcile(usage, 300), expected)
 
+    def test_each_embedding_batch_must_cover_its_own_texts(self):
+        def offset(request: httpx.Request) -> httpx.Response:
+            texts = json.loads(request.content)["text"]
+            # One batch is short by one, the next has one extra: the sum matches.
+            count = len(texts) - 1 if len(texts) > 1 else len(texts) + 1
+            vectors = [[float(n), 1.0, 0.0] for n in range(count)]
+            return httpx.Response(200, json={"success": True, "result": vectors})
+
+        texts = [f"made-up passage {n}" for n in range(51)]
+        embeddings = RemoteEmbeddings(
+            ROUTE, cloudflare_policy("knowledge"), replay=httpx.MockTransport(offset)
+        )
+        with self.assertRaises(ValueError):
+            embeddings.embed_documents(texts)
+        with self.assertRaises(ValueError):
+            asyncio.run(embeddings.aembed_documents(texts))
+
     def test_cloudflare_embeddings_replay_through_the_send_gate(self):
         recorded = RecordedCloudflare()
         embeddings = RemoteEmbeddings(

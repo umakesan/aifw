@@ -645,6 +645,65 @@ class LocalPostgresTest(unittest.TestCase):
         )
         self.assertIn(quotes(), ([ENGLISH], long_guide))
 
+    def test_pending_rows_are_repaired_and_an_active_guide_is_not_embedded_again(
+        self,
+    ):
+        from langchain_core.embeddings import Embeddings
+        from sqlalchemy import text
+
+        class Counted(Embeddings):
+            def __init__(self) -> None:
+                self.documents = 0
+
+            def embed_documents(self, texts):
+                self.documents += len(texts)
+                return FixtureGuideEmbeddings().embed_documents(texts)
+
+            def embed_query(self, text):
+                return FixtureGuideEmbeddings().embed_query(text)
+
+        collection = "guide-" + uuid4().hex
+        counted = Counted()
+        model = IndexModel("synthetic-e5", "fixture-v1")
+        index = PostgresIndex(
+            _index_url(), collection, counted, model, embedding_length=3
+        )
+        knowledge = Knowledge(index, model, guide_model(ENGLISH))
+
+        def publish() -> None:
+            knowledge.add_source(
+                guide_sources()[0].source,
+                ApprovedSource(approved_by="fixture-owner", shared=True),
+                GUIDE_SCOPE,
+                FixtureGuideReader(),
+            )
+
+        def quotes() -> list[str]:
+            return [
+                hit.passage.quote
+                for hit in index.search(GUIDE_SCOPE, "x", 10, data_class="knowledge")
+            ]
+
+        publish()
+        embedded = counted.documents
+        publish()
+        self.assertEqual(counted.documents, embedded)
+        self.assertEqual(quotes(), [ENGLISH])
+
+        # The earlier publisher left a complete generation pending when cut off.
+        with index.store.session_maker() as session, session.begin():
+            session.execute(
+                text(
+                    "UPDATE langchain_pg_embedding SET cmetadata = jsonb_set("
+                    "cmetadata, '{state}', '\"pending\"') WHERE collection_id = "
+                    "(SELECT uuid FROM langchain_pg_collection WHERE name = :c)"
+                ),
+                {"c": collection},
+            )
+        self.assertEqual(quotes(), [])
+        publish()
+        self.assertEqual(quotes(), [ENGLISH])
+
     def test_index_refuses_a_changed_embedding_revision_before_embedding(self):
         from langchain_core.embeddings import Embeddings
 

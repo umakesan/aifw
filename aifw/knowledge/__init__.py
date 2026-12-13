@@ -275,9 +275,11 @@ WHERE c.name = :collection
   AND e.cmetadata->>'source_id' = :source
 """
 _LOCK = "SELECT pg_advisory_xact_lock(hashtextextended(:unit, 0))"
+# The generation hash covers every passage, so a complete active generation is
+# exactly the expected number of active rows with it and no other rows.
 _CURRENT = (
-    "SELECT count(*) FILTER (WHERE e.cmetadata->>'generation' = :generation), count(*) "
-    + _UNIT
+    "SELECT count(*) FILTER (WHERE e.cmetadata->>'generation' = :generation"
+    " AND e.cmetadata->>'state' = 'active'), count(*) " + _UNIT
 )
 _RETIRE = "DELETE FROM langchain_pg_embedding WHERE id IN (SELECT e.id " + _UNIT + ")"
 _INSERT = """
@@ -377,16 +379,26 @@ class PostgresIndex:
                 ensure_ascii=False,
             ).encode()
         ).hexdigest()
-        vectors = self.store.embeddings.embed_documents(
-            [item.quote for item in passages]
-        )
-        if len(vectors) != len(passages) or not all(vectors):
-            raise ValueError("The embedding result does not cover every passage")
         unit = {
             "collection": self.collection,
             "product": scope.product_id,
             "source": source,
         }
+
+        def published(session) -> bool:
+            current, total = session.execute(
+                text(_CURRENT), {**unit, "generation": generation}
+            ).one()
+            return current == total == len(passages)
+
+        with self.store.session_maker() as session:
+            if published(session):
+                return
+        vectors = self.store.embeddings.embed_documents(
+            [item.quote for item in passages]
+        )
+        if len(vectors) != len(passages) or not all(vectors):
+            raise ValueError("The embedding result does not cover every passage")
         rows = [
             {
                 **unit,
@@ -414,10 +426,7 @@ class PostgresIndex:
         ]
         with self.store.session_maker() as session, session.begin():
             session.execute(text(_LOCK), {"unit": json.dumps(list(unit.values()))})
-            current, total = session.execute(
-                text(_CURRENT), {**unit, "generation": generation}
-            ).one()
-            if current == total == len(rows):
+            if published(session):
                 return
             session.execute(text(_RETIRE), unit)
             for row in rows:

@@ -30,9 +30,12 @@ class GuardedCloudflareEmbeddings(CloudflareWorkersAIEmbeddings):
         size = self.batch_size
         return [texts[start : start + size] for start in range(0, len(texts), size)]
 
-    def _vectors(self, response: httpx.Response) -> list[list[float]]:
+    def _vectors(self, response: httpx.Response, batch: list[str]) -> list[list[float]]:
         response.raise_for_status()
-        return self._extract_embeddings(response.json()["result"])
+        vectors = self._extract_embeddings(response.json()["result"])
+        if len(vectors) != len(batch):
+            raise ValueError("An embedding batch does not cover its passages")
+        return vectors
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         if self._client is None:
@@ -45,7 +48,8 @@ class GuardedCloudflareEmbeddings(CloudflareWorkersAIEmbeddings):
                     self._inference_url,
                     headers=self.headers,
                     json=self._embed_payload(batch),
-                )
+                ),
+                batch,
             )
         ]
 
@@ -62,7 +66,7 @@ class GuardedCloudflareEmbeddings(CloudflareWorkersAIEmbeddings):
                 headers=self.headers,
                 json=self._embed_payload(batch),
             )
-            vectors += self._vectors(response)
+            vectors += self._vectors(response, batch)
         return vectors
 
     async def aembed_query(self, text: str) -> list[float]:
