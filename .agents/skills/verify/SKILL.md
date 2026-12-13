@@ -15,7 +15,7 @@ Run `python -c 'import aifw; print(aifw.__file__)'` and confirm it points into t
 
 ## Drive
 
-Follow the command for the feature you are proving. The tests drive the public extraction, policy, retrieval, voice and job entry points. The Node journey uses the generated client against a real server on loopback. Use `--require-all` with a prepared runner so a skipped test makes the command fail.
+Follow the command for the feature you are proving. The tests drive the public extraction, policy, retrieval, voice and job entry points. The Node journey uses the generated client against a real server on loopback. Use `--require-all` with a prepared runner so a skipped test makes the command fail. To rerun a single fixture, pass its full unittest ID to `python scripts/prove.py --require-all --test`.
 
 ## Evidence
 
