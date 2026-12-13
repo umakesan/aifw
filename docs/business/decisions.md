@@ -209,3 +209,11 @@ Append-only. A change adds a new entry that supersedes the old one.
 - Why: Smallest change; each product's save code stays separate; one kind of document can never block another.
 - Affects: kit ReviewStore.pending_decisions, dispatch_pending; unit C5a
 - Status: active
+
+## BD-027 - 2026-12-13 - Record the Voice logging bug and continue
+- Decision: Track T2-13 as a known bug and continue C9 work
+- Options: (n/a)
+- Decided by: captain (via firstmate) - "worst case log this a known bug and move to the next lets not stop for this" | S14, Firstmate inbox 051
+- Why: The owner chose to keep implementation moving with the issue documented
+- Affects: Voice privacy evidence, C8 security review, C9 and U10 sequencing
+- Status: active
