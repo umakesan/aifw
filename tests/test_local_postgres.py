@@ -29,7 +29,7 @@ from examples.doctornet_guide import (
     FixtureGuideReader,
     guide_model,
 )
-from examples.vismaye_call import CALLER, note_models, plan
+from examples.vismaye_call import CALLER, Feedback, note_models, plan
 
 DSN = os.environ.get("AIFW_TEST_PG_DSN")
 CRASHES = Path(__file__).with_name("review_crashes.py")
@@ -72,12 +72,12 @@ def logged(log: Path) -> list[str]:
     return log.read_text(encoding="utf-8").split() if log.exists() else []
 
 
-def statement_job(store, reader, saver, models=None):
+def statement_job(store, reader, saver, models=None, mode="all"):
     from aifw_langgraph import document_job
 
     return document_job(
         lambda job_id: statement_source(),
-        statement_type(),
+        statement_type(mode),
         reader,
         statement_models() if models is None else models,
         store,
@@ -102,6 +102,46 @@ class SyntheticLedger:
                 "INSERT INTO aifw_synthetic_ledger VALUES (%s, %s)",
                 (key, draft.data.closing),
             )
+
+
+class SyntheticNotes:
+    """The made-up product's notes write for an approved call."""
+
+    document_type = plan().goals
+
+    def finalize(self, tx, draft: Draft[Feedback], decision, key) -> None:
+        tx.execute("""
+            CREATE TABLE IF NOT EXISTS aifw_synthetic_notes (
+                save_once_key text PRIMARY KEY, teacher text NOT NULL
+            )
+            """)
+        if decision == "approve" and draft.data is not None:
+            tx.execute(
+                "INSERT INTO aifw_synthetic_notes VALUES (%s, %s)",
+                (key, draft.data.teacher),
+            )
+
+
+def decisions_for(job_id: str) -> list[tuple[str, str, str]]:
+    from psycopg import connect
+
+    with connect(DSN) as db:
+        return db.execute(
+            """
+            SELECT decision_id, outcome, reviewer FROM aifw_product_decisions
+            JOIN aifw_product_drafts USING (review_id) WHERE job_id = %s
+            """,
+            (job_id,),
+        ).fetchall()
+
+
+def finalized(table: str, column: str, key: str) -> list[tuple[object, ...]]:
+    from psycopg import connect
+
+    with connect(DSN) as db:
+        return db.execute(
+            f"SELECT {column} FROM {table} WHERE save_once_key = %s", (key,)
+        ).fetchall()
 
 
 def guide_knowledge(collection: str) -> Knowledge:
@@ -275,7 +315,7 @@ class LocalPostgresTest(unittest.TestCase):
         store = self.review_store()
         with TemporaryDirectory() as folder:
             log = Path(folder) / "reads"
-            self.crash(71, "draft", job_id, str(log))
+            self.crash(71, "draft", job_id, str(log), "all")
             with checkpointer(DSN) as saver:
                 saver.setup()
                 state = run_job(
@@ -299,14 +339,19 @@ class LocalPostgresTest(unittest.TestCase):
                 )
             )
         self.assertEqual(decisions[0], decisions[1])
-        self.assertIn(decisions[0], store.pending_decisions())
+        statements = SyntheticLedger.document_type
+        self.assertIn(decisions[0], store.pending_decisions(statements.name))
         self.crash(72, "finalize", decisions[0])
-        self.assertIn(decisions[0], store.pending_decisions())
+        self.assertIn(decisions[0], store.pending_decisions(statements.name))
 
         with checkpointer(DSN) as saver:
             graph = finalize_job(store, SyntheticLedger(), saver)
             with ThreadPoolExecutor(max_workers=2) as team:
-                list(team.map(lambda _: dispatch_pending(store, graph), range(2)))
+                list(
+                    team.map(
+                        lambda _: dispatch_pending(store, graph, statements), range(2)
+                    )
+                )
             self.assertEqual(run_job(graph, decisions[0])["job_id"], decisions[0])
         with connect(DSN) as db:
             ledger = db.execute(
@@ -314,8 +359,114 @@ class LocalPostgresTest(unittest.TestCase):
                 (decisions[0],),
             ).fetchall()
         self.assertEqual(ledger, [(105000,)])
-        self.assertNotIn(decisions[0], store.pending_decisions())
+        self.assertNotIn(decisions[0], store.pending_decisions(statements.name))
         self.assertNoContentInCheckpoints((job_id, decisions[0]), STATEMENT_CONTENT)
+
+    def test_auto_approved_statement_survives_process_loss_and_saves_once(self):
+        from aifw_langgraph import (
+            checkpointer,
+            dispatch_pending,
+            finalize_job,
+            run_job,
+        )
+
+        job_id = "synthetic-job-" + uuid4().hex
+        store = self.review_store()
+        statements = SyntheticLedger.document_type
+        with TemporaryDirectory() as folder:
+            log = Path(folder) / "reads"
+            self.crash(71, "draft", job_id, str(log), "flagged_only")
+            with checkpointer(DSN) as saver:
+                saver.setup()
+                run_job(
+                    statement_job(
+                        store, RecordingReader(log), saver, mode="flagged_only"
+                    ),
+                    job_id,
+                )
+            self.assertEqual(logged(log), ["synthetic-banking-statement"])
+        self.assertNotIn(job_id, [review.job_id for review in store.open_reviews()])
+        decisions = decisions_for(job_id)
+        self.assertEqual([row[1:] for row in decisions], [("approve", "system")])
+        decision_id = decisions[0][0]
+
+        with checkpointer(DSN) as saver:
+            graph = finalize_job(store, SyntheticLedger(), saver)
+            with ThreadPoolExecutor(max_workers=2) as team:
+                list(
+                    team.map(
+                        lambda _: dispatch_pending(store, graph, statements), range(2)
+                    )
+                )
+        self.assertEqual(
+            finalized("aifw_synthetic_ledger", "closing_amount", decision_id),
+            [(105000,)],
+        )
+        self.assertNotIn(decision_id, store.pending_decisions(statements.name))
+        self.assertNoContentInCheckpoints((job_id, decision_id), STATEMENT_CONTENT)
+
+    def test_statement_and_call_note_dispatchers_share_one_store(self):
+        from aifw_langgraph import (
+            call_notes_job,
+            checkpointer,
+            dispatch_pending,
+            finalize_job,
+            run_job,
+        )
+
+        store = self.review_store()
+        ledger, notes = SyntheticLedger(), SyntheticNotes()
+        with TemporaryDirectory() as folder, checkpointer(DSN) as saver:
+            saver.setup()
+
+            def save_statement() -> str:
+                job_id = "synthetic-job-" + uuid4().hex
+                graph = statement_job(
+                    store, StatementReader(), saver, mode="flagged_only"
+                )
+                run_job(graph, job_id)
+                [(decision_id, *_)] = decisions_for(job_id)
+                return decision_id
+
+            def save_note() -> str:
+                job_id = "synthetic-call-" + uuid4().hex
+                records = call_records(Path(folder) / "loads")
+                graph = call_notes_job(
+                    records, plan(), note_models(), store, store, saver
+                )
+                run_job(graph, job_id)
+                [(decision_id, *_)] = decisions_for(job_id)
+                return decision_id
+
+            def dispatch(finalizer) -> None:
+                graph = finalize_job(store, finalizer, saver)
+                dispatch_pending(store, graph, finalizer.document_type)
+
+            def pending(finalizer) -> list[str]:
+                return store.pending_decisions(finalizer.document_type.name)
+
+            first_statement, first_note = save_statement(), save_note()
+            dispatch(ledger)
+            self.assertEqual(
+                finalized("aifw_synthetic_ledger", "closing_amount", first_statement),
+                [(105000,)],
+            )
+            self.assertIn(first_note, pending(notes))
+            self.assertNotIn(first_note, pending(ledger))
+
+            second_statement = save_statement()
+            dispatch(notes)
+            self.assertEqual(
+                finalized("aifw_synthetic_notes", "teacher", first_note), [("ಕಿರಣ",)]
+            )
+            self.assertIn(second_statement, pending(ledger))
+            self.assertNotIn(second_statement, pending(notes))
+
+            dispatch(ledger)
+            self.assertEqual(
+                finalized("aifw_synthetic_ledger", "closing_amount", second_statement),
+                [(105000,)],
+            )
 
     def test_document_job_restart_after_read_does_not_read_again(self):
         from aifw_langgraph import checkpointer, run_job

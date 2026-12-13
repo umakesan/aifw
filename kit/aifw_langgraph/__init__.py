@@ -234,10 +234,16 @@ def run_job(graph: Job, job_id: str) -> JobState:
     return cast(JobState, result)
 
 
-def dispatch_pending(store: ReviewStore[Any], graph: Job) -> int:
-    """Run the finalize job for each pending decision this dispatcher holds."""
+def dispatch_pending(
+    store: ReviewStore[Any], graph: Job, document_type: DocumentType[Any]
+) -> int:
+    """Run the finalize job for each pending decision this dispatcher holds.
+
+    `document_type` is the finalizer's document type; decisions on drafts of
+    another type wait for that type's dispatcher.
+    """
     dispatched = 0
-    for decision_id in store.pending_decisions():
+    for decision_id in store.pending_decisions(document_type.name):
         with store.claim(decision_id) as held:
             if not held:
                 continue

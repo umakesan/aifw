@@ -28,6 +28,7 @@ Entry = tuple[SaveOnceKey, Decision, Any]
 @dataclass
 class _Saved:
     item: ReviewItem
+    document_type: str
     payload: str
     status: str
 
@@ -52,10 +53,14 @@ class MemoryReviewStore:
         item = ReviewItem(ReviewId("review-" + job_id), revision, job_id)
         with self.lock:
             saved = self.drafts.setdefault(
-                job_id, _Saved(item, payload, draft.mark.status)
+                job_id, _Saved(item, draft.document_type, payload, draft.mark.status)
             )
-        if saved.item.revision != revision:
-            raise ValueError("Job already has a different draft revision")
+            if saved.item.revision != revision:
+                raise ValueError("Job already has a different draft revision")
+            if draft.mark.status == "approved_automatically":
+                key = DecisionId(f"{item.review_id}:{revision}")
+                self.decisions.setdefault(key, (job_id, "approve"))
+                self.outbox.setdefault(key, False)
         return revision
 
     def open_reviews(self) -> list[ReviewItem]:
@@ -88,9 +93,14 @@ class MemoryReviewStore:
             saved.status = decision
         return key
 
-    def pending_decisions(self) -> list[DecisionId]:
+    def pending_decisions(self, document_type: str) -> list[DecisionId]:
         with self.lock:
-            return [key for key, done in self.outbox.items() if not done]
+            return [
+                key
+                for key, done in self.outbox.items()
+                if not done
+                and self.drafts[self.decisions[key][0]].document_type == document_type
+            ]
 
     @contextmanager
     def claim(self, decision_id: DecisionId) -> Iterator[bool]:

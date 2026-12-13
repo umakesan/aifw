@@ -64,8 +64,9 @@ def main() -> None:
     with checkpointer(dsn) as saver:
         saver.setup()
         if action == "draft":
+            log, mode = rest
             store = CrashAfterDraft(dsn)
-            graph = statement_job(store, RecordingReader(Path(rest[0])), saver)
+            graph = statement_job(store, RecordingReader(Path(log)), saver, mode=mode)
         elif action == "read":
             crash = load_installation(
                 SETTINGS / "replay.toml",

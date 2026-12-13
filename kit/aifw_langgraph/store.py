@@ -55,16 +55,25 @@ class ReviewStore(Protocol[Tx_co]):
     `Tx_co` is the transaction handle the store gives its finalizers.
     """
 
-    def save_draft(self, job_id: str, draft: Draft[Any]) -> DraftRevision: ...
+    def save_draft(self, job_id: str, draft: Draft[Any]) -> DraftRevision:
+        """Save the job's draft; saving the same draft again changes nothing.
 
-    def open_reviews(self) -> list[ReviewItem]: ...
+        A draft marked `approved_automatically` gets an `approve` decision by
+        `system` and its outbox row in the same transaction, so it reaches the
+        finalizer without a person. Raise ValueError when the job already has
+        a different draft.
+        """
+
+    def open_reviews(self) -> list[ReviewItem]:
+        """List the drafts that wait for a person."""
 
     def record_decision(
         self, review_id: ReviewId, revision: DraftRevision, decision: Decision, by: str
     ) -> DecisionId:
         """Save the decision and its outbox row in one transaction."""
 
-    def pending_decisions(self) -> list[DecisionId]: ...
+    def pending_decisions(self, document_type: str) -> list[DecisionId]:
+        """List the undispatched decisions on drafts of this document type."""
 
     def claim(self, decision_id: DecisionId) -> AbstractContextManager[bool]:
         """Hold a pending decision for one dispatcher; yield False if not held."""
@@ -88,6 +97,34 @@ class Staging(Protocol):
         """Return the step's output, or raise LookupError."""
 
     def drop_staged(self, job_id: str) -> None: ...
+
+
+def _decision_id(review_id: ReviewId, revision: DraftRevision) -> DecisionId:
+    return DecisionId(sha256(f"{review_id}:{revision}".encode()).hexdigest())
+
+
+def _add_decision(
+    db: PostgresTx,
+    key: DecisionId,
+    review_id: ReviewId,
+    revision: DraftRevision,
+    decision: Decision,
+    by: str,
+) -> None:
+    db.execute(
+        """
+        INSERT INTO aifw_product_decisions VALUES (%s, %s, %s, %s, %s)
+        ON CONFLICT (decision_id) DO NOTHING
+        """,
+        (key, review_id, revision, decision, by),
+    )
+    db.execute(
+        """
+        INSERT INTO aifw_product_outbox (decision_id) VALUES (%s)
+        ON CONFLICT (decision_id) DO NOTHING
+        """,
+        (key,),
+    )
 
 
 def load_draft(document_type: DocumentType[F], payload: str) -> Draft[F]:
@@ -146,7 +183,7 @@ class PostgresReviewStore:
                 """)
 
     def save_draft(self, job_id: str, draft: Draft[Any]) -> DraftRevision:
-        review_id = sha256(job_id.encode()).hexdigest()
+        review_id = ReviewId(sha256(job_id.encode()).hexdigest())
         revision = DraftRevision(sha256(draft.model_dump_json().encode()).hexdigest())
         with connect(self.dsn) as db:
             db.execute(
@@ -167,6 +204,9 @@ class PostgresReviewStore:
             ).fetchone()
             if current is None or current[0] != revision:
                 raise ValueError("Job already has a different draft revision")
+            if draft.mark.status == "approved_automatically":
+                key = _decision_id(review_id, revision)
+                _add_decision(db, key, review_id, revision, "approve", "system")
         return revision
 
     def open_reviews(self) -> list[ReviewItem]:
@@ -187,7 +227,7 @@ class PostgresReviewStore:
     ) -> DecisionId:
         if decision not in {"approve", "reject"} or not by.strip():
             raise ValueError("Approval or rejection and a reviewer are required")
-        key = DecisionId(sha256(f"{review_id}:{revision}".encode()).hexdigest())
+        key = _decision_id(review_id, revision)
         with connect(self.dsn) as db:
             draft = db.execute(
                 """
@@ -208,23 +248,25 @@ class PostgresReviewStore:
                 return key
             if draft[1] != "needs_check":
                 raise ValueError("Draft is not waiting for review")
-            db.execute(
-                "INSERT INTO aifw_product_decisions VALUES (%s, %s, %s, %s, %s)",
-                (key, review_id, revision, decision, by),
-            )
-            db.execute(
-                "INSERT INTO aifw_product_outbox (decision_id) VALUES (%s)", (key,)
-            )
+            _add_decision(db, key, review_id, revision, decision, by)
             db.execute(
                 "UPDATE aifw_product_drafts SET review_status = %s WHERE review_id = %s",
                 (decision, review_id),
             )
         return key
 
-    def pending_decisions(self) -> list[DecisionId]:
+    def pending_decisions(self, document_type: str) -> list[DecisionId]:
         with connect(self.dsn) as db:
             rows = db.execute(
-                "SELECT decision_id FROM aifw_product_outbox WHERE NOT done ORDER BY decision_id"
+                """
+                SELECT decision_id
+                FROM aifw_product_outbox outbox
+                JOIN aifw_product_decisions decision USING (decision_id)
+                JOIN aifw_product_drafts draft USING (review_id)
+                WHERE NOT outbox.done AND draft.payload->>'document_type' = %s
+                ORDER BY decision_id
+                """,
+                (document_type,),
             ).fetchall()
         return [DecisionId(row[0]) for row in rows]
 
