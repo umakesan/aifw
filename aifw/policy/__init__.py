@@ -10,6 +10,8 @@ from pydantic import Field
 
 from aifw.core.contracts import Contract, NonEmpty
 
+AREAS = frozenset({"local", "global"})
+
 
 class Route(Contract):
     service: NonEmpty
@@ -65,7 +67,7 @@ def admit(
     if rule is None or route.service not in rule.services:
         return Denied(route.service, "service_denied")
     if not route.countries or any(
-        country != "local"
+        country not in AREAS
         and (len(country) != 2 or not country.isascii() or not country.isupper())
         for country in route.countries
     ):

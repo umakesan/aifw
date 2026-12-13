@@ -19,20 +19,25 @@ ROUTE = ModelRoute(
 )
 
 
-def cloudflare_policy(allowed: str) -> Policy:
+def cloudflare_policy(
+    allowed: str,
+    *,
+    route: frozenset[str] = frozenset({"global"}),
+    rule: frozenset[str] = frozenset({"global"}),
+) -> Policy:
     return Policy(
         {
             "cloudflare": Route(
                 service="cloudflare",
                 endpoint=CLOUDFLARE,
-                countries=frozenset({"US"}),
+                countries=route,
                 keeps_data_days=0,
             )
         },
         {
             allowed: DataRule(
                 services=frozenset({"cloudflare"}),
-                countries=frozenset({"US"}),
+                countries=rule,
                 max_keep_days=0,
             )
         },
@@ -89,6 +94,37 @@ class RemoteEmbeddingsTest(unittest.TestCase):
         with self.assertRaises(PolicyDenied):
             asyncio.run(embeddings.aembed_documents(["made-up patient note"]))
         self.assertEqual(recorded.requests, [])
+
+    def test_global_route_reaches_cloudflare_only_through_a_rule_naming_global(self):
+        cases = (
+            ({"global"}, {"global"}, None),
+            ({"global"}, {"IN"}, "country_denied"),
+            ({"global"}, {"US"}, "country_denied"),
+            ({"global"}, {"IN", "US"}, "country_denied"),
+            ({"global", "US"}, {"global"}, "country_denied"),
+            ({"global", "US"}, {"US"}, "country_denied"),
+            ({"global", "US"}, {"global", "US"}, None),
+            ({"world"}, {"world"}, "unknown_country"),
+            ({"us"}, {"us"}, "unknown_country"),
+            ({"GLOBAL"}, {"GLOBAL"}, "unknown_country"),
+        )
+        for route, rule, reason in cases:
+            with self.subTest(route=sorted(route), rule=sorted(rule)):
+                recorded = RecordedCloudflare()
+                policy = cloudflare_policy(
+                    "knowledge", route=frozenset(route), rule=frozenset(rule)
+                )
+                embeddings = RemoteEmbeddings(ROUTE, policy, replay=recorded.transport)
+                if reason is None:
+                    self.assertEqual(
+                        embeddings.embed_query("made-up guide"), [13.0, 1.0, 0.0]
+                    )
+                    self.assertEqual(len(recorded.requests), 1)
+                    continue
+                with self.assertRaises(PolicyDenied) as denial:
+                    embeddings.embed_query("made-up guide")
+                self.assertEqual(denial.exception.denial.reason, reason)
+                self.assertEqual(recorded.requests, [])
 
 
 if __name__ == "__main__":
