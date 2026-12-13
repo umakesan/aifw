@@ -1,12 +1,15 @@
 """Adapters for local Docling and the Datalab Convert reading service."""
 
+import json
 from collections.abc import Iterator
 from contextlib import nullcontext
+from dataclasses import dataclass
+from hashlib import sha256
 from html.parser import HTMLParser
 from io import BytesIO
 from pathlib import Path
 from time import monotonic, sleep
-from typing import Any, cast
+from typing import Any, Protocol, cast
 from urllib.parse import urljoin
 
 import httpx
@@ -37,6 +40,59 @@ def _transient(error: Exception) -> bool:
     if isinstance(error, httpx.HTTPStatusError):
         return error.response.status_code in _TRANSIENT_STATUS
     return isinstance(error, httpx.TransportError)
+
+
+@dataclass(frozen=True)
+class Conversion:
+    """A claim on one source's Datalab conversion.
+
+    `new` is True when this claim created the record, so the caller submits.
+    `link` is Datalab's status link once the submission was accepted.
+    """
+
+    new: bool
+    link: str | None
+
+
+class Conversions(Protocol):
+    """Product-owned record of Datalab submissions, keyed by `conversion_key`.
+
+    It holds no customer content, only the key and Datalab's status link, and
+    it outlives the process, so a rerun polls an accepted conversion instead of
+    submitting and paying for it again. `begin_conversion` must be atomic per key.
+    """
+
+    def begin_conversion(self, key: str) -> Conversion: ...
+
+    def record_conversion(self, key: str, link: str) -> None: ...
+
+    def forget_conversion(self, key: str) -> None:
+        """Forget the key, so the next read submits the source again."""
+
+
+def conversion_key(source: SourceRef) -> str:
+    """The digest of what binds a conversion to its source."""
+    binding = [
+        source.reference,
+        source.media_type,
+        source.data_class,
+        sha256(source.payload).hexdigest(),
+    ]
+    return sha256(json.dumps(binding).encode()).hexdigest()
+
+
+def _not_created(error: Exception) -> bool:
+    """A submission that certainly created no conversion."""
+    if isinstance(error, httpx.HTTPStatusError):
+        status = error.response.status_code
+        return 400 <= status < 500 and status != 408
+    return isinstance(
+        error, (httpx.ConnectError, httpx.ConnectTimeout, PermissionError)
+    )
+
+
+class _Unknown(Exception):
+    """The submission may have been accepted; its outcome is unknown."""
 
 
 class _RecordedTransport(httpx.BaseTransport):
@@ -246,7 +302,11 @@ class DatalabReader:
         timeout_seconds: float = 30,
         poll_seconds: float = 0.5,
         meter: UsageMeter | None = None,
+        conversions: Conversions | None = None,
     ):
+        """`conversions` records each submission, so that a rerun polls an
+        accepted conversion and never submits it again. Without it, a failure
+        after Datalab accepted the file is not transient."""
         if timeout_seconds <= 0 or poll_seconds < 0:
             raise ValueError("Datalab deadline must be positive")
         self.policy = policy
@@ -256,6 +316,7 @@ class DatalabReader:
         self.timeout_seconds = timeout_seconds
         self.poll_seconds = poll_seconds
         self.meter = meter
+        self.conversions = conversions
 
     def read(self, source: SourceRef) -> tuple[Proof, ...]:
         route = self.policy.routes.get(self.service)
@@ -273,7 +334,15 @@ class DatalabReader:
         file_name = (
             "input.pdf" if source.media_type == "application/pdf" else "input.png"
         )
-        accepted = False
+        key = conversion_key(source)
+        link: str | None = None
+        if self.conversions is not None:
+            claim = self.conversions.begin_conversion(key)
+            if not claim.new and claim.link is None:
+                # An earlier submission may have been accepted: never pay twice.
+                raise ReaderError("Datalab conversion outcome unknown")
+            link = claim.link
+        accepted = link is not None
         metered = (
             nullcontext()
             if self.meter is None
@@ -295,56 +364,91 @@ class DatalabReader:
                     headers=headers,
                 ) as client,
             ):
-                response = client.post(
-                    route.endpoint.rstrip("/") + "/convert",
-                    files={"file": (file_name, source.payload, source.media_type)},
-                    data={"output_format": "json"},
-                )
-                response.raise_for_status()
-                result = response.json()
-                if (
-                    not isinstance(result, dict)
-                    or result.get("success") is False
-                    or result.get("status") in {"failed", "error"}
-                ):
-                    raise ReaderError("Invalid Datalab response")
-                if "json" not in result:
-                    poll = result.get("request_check_url")
-                    if not isinstance(poll, str):
-                        raise ReaderError("Datalab did not return a status link")
-                    url = urljoin(route.endpoint.rstrip("/") + "/", poll)
-                    accepted = True
-                    while monotonic() < deadline:
-                        try:
-                            response = client.get(
-                                url, timeout=max(0.001, deadline - monotonic())
-                            )
-                            response.raise_for_status()
-                        except httpx.HTTPError as error:
-                            # A status check may be repeated; the conversion
-                            # itself is never sent again.
-                            if not _transient(error):
-                                raise
-                            sleep(
-                                min(self.poll_seconds, max(0, deadline - monotonic()))
-                            )
-                            continue
-                        result = response.json()
-                        if result.get("status") == "complete":
-                            break
-                        if (
-                            result.get("status") != "processing"
-                            or result.get("success") is False
-                        ):
-                            raise ReaderError("Datalab could not read the source")
-                        sleep(min(self.poll_seconds, max(0, deadline - monotonic())))
-                    else:
-                        raise ReaderError("Datalab reading deadline exceeded")
+                result: Any = None
+                if link is None:
+                    result = self._submit(
+                        client, route.endpoint, source, file_name, key
+                    )
+                    if "json" not in result:
+                        poll = result.get("request_check_url")
+                        if not isinstance(poll, str):
+                            raise _Unknown()
+                        link = urljoin(route.endpoint.rstrip("/") + "/", poll)
+                        accepted = True
+                        if self.conversions is not None:
+                            self.conversions.record_conversion(key, link)
+                    elif self.conversions is not None:
+                        # Finished inline: no conversion is left to poll.
+                        self.conversions.forget_conversion(key)
+                if link is not None:
+                    result = self._poll(client, link, deadline)
                 return datalab_locations(source, result)
+        except _Unknown:
+            raise ReaderError("Datalab conversion outcome unknown") from None
         except (httpx.HTTPError, TypeError, AttributeError, ValueError) as error:
             if isinstance(error, ReaderError):
                 raise
-            # After Datalab accepted the file, a rerun would convert and bill
-            # it again, so only a failure before acceptance is transient.
-            transient = _transient(error) and not accepted
+            # After Datalab accepted the file, a rerun without a stored link
+            # would convert and bill it again; with one, it polls that link.
+            transient = _transient(error) and (
+                not accepted or self.conversions is not None
+            )
         raise ReaderError("Datalab could not read the source", transient=transient)
+
+    def _submit(
+        self,
+        client: httpx.Client,
+        endpoint: str,
+        source: SourceRef,
+        file_name: str,
+        key: str,
+    ) -> dict[str, Any]:
+        """Send the file once; release the claim only when nothing was created."""
+        try:
+            response = client.post(
+                endpoint.rstrip("/") + "/convert",
+                files={"file": (file_name, source.payload, source.media_type)},
+                data={"output_format": "json"},
+            )
+            response.raise_for_status()
+        except Exception as error:
+            if not _not_created(error):
+                if self.conversions is not None:
+                    raise _Unknown() from None
+                raise
+            if self.conversions is not None:
+                self.conversions.forget_conversion(key)
+            raise
+        try:
+            result = response.json()
+        except ValueError:
+            raise _Unknown() from None
+        if (
+            not isinstance(result, dict)
+            or result.get("success") is False
+            or result.get("status") in {"failed", "error"}
+        ):
+            if self.conversions is not None:
+                self.conversions.forget_conversion(key)
+            raise ReaderError("Invalid Datalab response")
+        return result
+
+    def _poll(self, client: httpx.Client, link: str, deadline: float) -> Any:
+        while monotonic() < deadline:
+            try:
+                response = client.get(link, timeout=max(0.001, deadline - monotonic()))
+                response.raise_for_status()
+            except httpx.HTTPError as error:
+                # A status check may be repeated; the conversion itself is
+                # never sent again.
+                if not _transient(error):
+                    raise
+                sleep(min(self.poll_seconds, max(0, deadline - monotonic())))
+                continue
+            result = response.json()
+            if result.get("status") == "complete":
+                return result
+            if result.get("status") != "processing" or result.get("success") is False:
+                raise ReaderError("Datalab could not read the source")
+            sleep(min(self.poll_seconds, max(0, deadline - monotonic())))
+        raise httpx.ReadTimeout("Datalab reading deadline exceeded")

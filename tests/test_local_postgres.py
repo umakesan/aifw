@@ -268,6 +268,32 @@ class LocalPostgresTest(unittest.TestCase):
         }
         self.assertEqual(hits, set())
 
+    def test_the_reference_store_keeps_one_datalab_conversion_per_key(self):
+        from aifw.documents.readers import Conversion, Conversions
+
+        store = self.review_store()
+        conversions: Conversions = store
+        key = uuid4().hex
+        with ThreadPoolExecutor(4) as pool:
+            claims = list(
+                pool.map(lambda _: conversions.begin_conversion(key), range(4))
+            )
+        self.assertEqual(sum(claim.new for claim in claims), 1)
+        conversions.record_conversion(
+            key, "https://synthetic-datalab.invalid/api/v1/convert/1"
+        )
+        self.assertEqual(
+            self.review_store().begin_conversion(key),
+            Conversion(
+                new=False, link="https://synthetic-datalab.invalid/api/v1/convert/1"
+            ),
+        )
+        conversions.forget_conversion(key)
+        self.assertEqual(
+            conversions.begin_conversion(key), Conversion(new=True, link=None)
+        )
+        conversions.forget_conversion(key)
+
     def test_guide_retrieval_filters_product_case_and_revision(self):
         model = IndexModel("synthetic-e5", "fixture-v1")
         index = PostgresIndex(

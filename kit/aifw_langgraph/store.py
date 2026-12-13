@@ -12,6 +12,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, TypeAdapter
 
 from aifw.documents import DocumentType, Draft
+from aifw.documents.readers import Conversion
 
 F = TypeVar("F", bound=BaseModel)
 Tx_co = TypeVar("Tx_co", covariant=True)
@@ -137,7 +138,8 @@ def load_draft(document_type: DocumentType[F], payload: str) -> Draft[F]:
 
 
 class PostgresReviewStore(ReviewStore[PostgresTx]):
-    """Reference `ReviewStore[PostgresTx]` and `Staging` in the product database."""
+    """Reference `ReviewStore[PostgresTx]`, `Staging` and Datalab `Conversions`
+    in the product database."""
 
     def __init__(self, dsn: str):
         self.dsn = dsn
@@ -171,6 +173,12 @@ class PostgresReviewStore(ReviewStore[PostgresTx]):
             db.execute("""
                 CREATE TABLE IF NOT EXISTS aifw_product_finalized (
                     save_once_key text PRIMARY KEY
+                )
+                """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS aifw_product_conversions (
+                    conversion_key text PRIMARY KEY,
+                    status_link text
                 )
                 """)
             db.execute("""
@@ -351,3 +359,39 @@ class PostgresReviewStore(ReviewStore[PostgresTx]):
     def drop_staged(self, job_id: str) -> None:
         with connect(self.dsn) as db:
             db.execute("DELETE FROM aifw_product_staging WHERE job_id = %s", (job_id,))
+
+    def begin_conversion(self, key: str) -> Conversion:
+        with connect(self.dsn) as db:
+            created = db.execute(
+                """
+                INSERT INTO aifw_product_conversions (conversion_key) VALUES (%s)
+                ON CONFLICT DO NOTHING RETURNING conversion_key
+                """,
+                (key,),
+            ).fetchone()
+            if created is not None:
+                return Conversion(new=True, link=None)
+            row = db.execute(
+                "SELECT status_link FROM aifw_product_conversions"
+                " WHERE conversion_key = %s",
+                (key,),
+            ).fetchone()
+        # A key forgotten between the two statements is claimed again.
+        if row is None:
+            return self.begin_conversion(key)
+        return Conversion(new=False, link=row[0])
+
+    def record_conversion(self, key: str, link: str) -> None:
+        with connect(self.dsn) as db:
+            db.execute(
+                "UPDATE aifw_product_conversions SET status_link = %s"
+                " WHERE conversion_key = %s",
+                (link, key),
+            )
+
+    def forget_conversion(self, key: str) -> None:
+        with connect(self.dsn) as db:
+            db.execute(
+                "DELETE FROM aifw_product_conversions WHERE conversion_key = %s",
+                (key,),
+            )

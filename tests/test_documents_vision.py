@@ -118,6 +118,104 @@ class PrintedInvoiceTest(unittest.TestCase):
         self.assertFalse(failure.exception.transient)
         self.assertEqual(sent.count("POST"), 1)
 
+    def test_a_rerun_polls_the_stored_conversion_and_never_resubmits(self):
+        from aifw.documents.readers import Conversion, conversion_key
+
+        class MemoryConversions:
+            def __init__(self) -> None:
+                self.links: dict[str, str | None] = {}
+
+            def begin_conversion(self, key: str) -> Conversion:
+                if key in self.links:
+                    return Conversion(new=False, link=self.links[key])
+                self.links[key] = None
+                return Conversion(new=True, link=None)
+
+            def record_conversion(self, key: str, link: str) -> None:
+                self.links[key] = link
+
+            def forget_conversion(self, key: str) -> None:
+                self.links.pop(key, None)
+
+        processing = {"status": "processing"}
+        complete = {"status": "complete", "json": {"children": []}}
+        source = invoice_pdf()
+        key = conversion_key(source)
+
+        def reader(
+            conversions, submit, poll=lambda: httpx.Response(200, json=complete)
+        ):
+            sent: list[str] = []
+
+            def respond(request: httpx.Request) -> httpx.Response:
+                sent.append(request.method)
+                if request.method == "POST":
+                    return submit()
+                return poll()
+
+            built = DatalabReader(
+                replay_installation().policy,
+                transport=httpx.MockTransport(respond),
+                poll_seconds=0,
+                timeout_seconds=0.05,
+                conversions=conversions,
+            )
+            return built, sent
+
+        accepted = lambda: httpx.Response(
+            200, json={"request_check_url": "convert/synthetic"}
+        )
+
+        with self.subTest("deadline, then a rerun"):
+            conversions = MemoryConversions()
+            slow, sent = reader(
+                conversions, accepted, lambda: httpx.Response(200, json=processing)
+            )
+            with self.assertRaises(ReaderError) as failure:
+                slow.read(source)
+            # The rerun polls the same conversion, so the deadline may be retried.
+            self.assertTrue(failure.exception.transient)
+            rerun, resent = reader(conversions, accepted)
+            self.assertEqual(rerun.read(source), ())
+            self.assertEqual((sent.count("POST"), resent.count("POST")), (1, 0))
+
+        with self.subTest("lost submission reply"):
+            conversions = MemoryConversions()
+
+            def lost():
+                raise httpx.ReadTimeout("made-up")
+
+            unclear, sent = reader(conversions, lost)
+            with self.assertRaises(ReaderError) as failure:
+                unclear.read(source)
+            self.assertFalse(failure.exception.transient)
+            blocked, resent = reader(conversions, accepted)
+            with self.assertRaises(ReaderError) as failure:
+                blocked.read(source)
+            self.assertFalse(failure.exception.transient)
+            self.assertEqual(resent, [])
+            # The product checks Datalab and releases the key; then a read submits.
+            conversions.forget_conversion(key)
+            self.assertEqual(blocked.read(source), ())
+            self.assertEqual(resent.count("POST"), 1)
+
+        for label, submit, transient in (
+            (
+                "refused connection",
+                lambda: (_ for _ in ()).throw(httpx.ConnectError("made-up")),
+                True,
+            ),
+            ("rejected file", lambda: httpx.Response(400), False),
+        ):
+            with self.subTest(label):
+                conversions = MemoryConversions()
+                failing, _ = reader(conversions, submit)
+                with self.assertRaises(ReaderError) as failure:
+                    failing.read(source)
+                self.assertIs(failure.exception.transient, transient)
+                # Nothing was created, so the key is free for a new submission.
+                self.assertEqual(conversions.links, {})
+
     def test_datalab_poll_cannot_leave_approved_endpoint(self):
         sends: list[str] = []
 
