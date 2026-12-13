@@ -77,6 +77,9 @@ class TimesOut(RecordedChat):
 
 
 class MeterTest(unittest.TestCase):
+    @unittest.skipUnless(
+        find_spec("langchain_cloudflare"), "Requires the Cloudflare extra"
+    )
     def test_capped_structured_call_fits_input_and_generation_before_sending(self):
         sink = Mock()
         price = Price(1000, 2000, 4000)
@@ -144,6 +147,9 @@ class MeterTest(unittest.TestCase):
         self.assertEqual(sink.finish.call_count, 4)
         build.assert_not_called()
 
+    @unittest.skipUnless(
+        find_spec("langchain_cloudflare"), "Requires the Cloudflare extra"
+    )
     def test_provider_receives_affordable_output_limit(self):
         sink = Mock()
         meter = UsageMeter("example", sink, 100, {"replay": Price(0, 3000, 50)})
@@ -220,6 +226,7 @@ class MeterTest(unittest.TestCase):
 @unittest.skipUnless(
     DSN, "Set AIFW_TEST_PG_DSN to the isolated synthetic Postgres database"
 )
+@unittest.skipUnless(find_spec("psycopg"), "Requires the aifw usage extra")
 class SpendTest(unittest.TestCase):
     def setUp(self):
         from aifw.usage_postgres import PostgresUsageSink

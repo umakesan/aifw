@@ -1,13 +1,16 @@
 import unittest
-
-from fastapi.testclient import TestClient
+from importlib.util import find_spec
 
 from examples.purchase_order import run_example
-from examples.retailsync_invoice.http_service import app
 
 
 class AccessExamplesTest(unittest.TestCase):
+    @unittest.skipUnless(find_spec("fastapi"), "Requires the aifw service extra")
     def test_generated_contract_and_scoped_job_access(self):
+        from fastapi.testclient import TestClient
+
+        from examples.retailsync_invoice.http_service import app
+
         client = TestClient(app)
         request = {"document_id": "synthetic-invoice-pdf", "document_type": "invoice"}
         self.assertEqual(

@@ -23,6 +23,8 @@ def main() -> int:
         )
         outcome = unittest.TextTestRunner(verbosity=2).run(suite)
     print(f"Blocked outside connection attempts: {len(attempts)}")
+    if options.require_all and outcome.skipped:
+        print(f"Required proof incomplete: {len(outcome.skipped)} tests skipped")
     return int(
         not outcome.wasSuccessful()
         or bool(attempts)

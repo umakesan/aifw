@@ -4,8 +4,11 @@ import subprocess
 import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from urllib.parse import parse_qsl, urlencode
 from uuid import uuid4
 
 from aifw.core.contracts import PageQuote, Scope
@@ -196,7 +199,35 @@ def _bytes(value) -> bytes:
 @unittest.skipUnless(
     DSN, "Set AIFW_TEST_PG_DSN to the isolated synthetic Postgres database"
 )
+@unittest.skipUnless(
+    find_spec("psycopg")
+    and find_spec("langchain_postgres")
+    and find_spec("aifw_langgraph"),
+    "Requires the usage, knowledge and LangGraph kit extras",
+)
 class LocalPostgresTest(unittest.TestCase):
+    def setUp(self):
+        from psycopg import connect, sql
+
+        dsn = DSN
+        name = f"proof_{uuid4().hex}"
+        schema = sql.Identifier(name)
+        with connect(dsn) as db:
+            db.execute(sql.SQL("CREATE SCHEMA {}").format(schema))
+
+        def clean_schema():
+            with connect(dsn) as db:
+                db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(schema))
+
+        self.addCleanup(clean_schema)
+        target, _, parameters = dsn.partition("?")
+        query = dict(parse_qsl(parameters))
+        setting = f"-csearch_path={name},public"
+        query["options"] = f"{query.get('options', '')} {setting}".strip()
+        scoped = f"{target}?{urlencode(query)}"
+        self.enterContext(patch(f"{__name__}.DSN", scoped))
+        self.enterContext(patch.dict(os.environ, {"AIFW_TEST_PG_DSN": scoped}))
+
     def crash(self, code: int, *args: str) -> None:
         child = subprocess.run(
             [sys.executable, str(CRASHES), *args],

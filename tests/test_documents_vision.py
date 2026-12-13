@@ -1,4 +1,5 @@
 import unittest
+from importlib.util import find_spec
 
 import httpx
 
@@ -26,6 +27,7 @@ class PrintedInvoiceTest(unittest.TestCase):
         self.assertIsInstance(result.fields["total"].proofs[0], PageQuote)
         self.assertEqual(result.fields["total"].proofs[0].quote, "Total 840")
 
+    @unittest.skipUnless(find_spec("PIL"), "Requires the Documents extra")
     def test_quick_photo_obscured_and_case_scope(self):
         for language, obscured in (("en", False), ("ta", True)):
             with self.subTest(language=language):

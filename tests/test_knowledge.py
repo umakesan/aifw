@@ -1,6 +1,7 @@
 import asyncio
 import json
 import unittest
+from importlib.util import find_spec
 from unittest.mock import Mock, patch
 
 import httpx
@@ -72,7 +73,11 @@ class RecordedCloudflare:
         return httpx.Response(200, json={"success": True, "result": vectors})
 
 
+@unittest.skipUnless(find_spec("langchain_cloudflare"), "Requires the Cloudflare extra")
 class RemoteEmbeddingsTest(unittest.TestCase):
+    @unittest.skipUnless(
+        find_spec("langchain_postgres"), "Requires the Knowledge extra"
+    )
     def test_remote_index_rejects_source_and_query_class_mismatch(self):
         recorded = RecordedCloudflare()
         embeddings = RemoteEmbeddings(
@@ -154,6 +159,37 @@ class RemoteEmbeddingsTest(unittest.TestCase):
             asyncio.run(embeddings.aembed_documents(["made-up patient note"]))
         self.assertEqual(recorded.requests, [])
 
+    def test_global_route_reaches_cloudflare_only_through_a_rule_naming_global(self):
+        cases = (
+            ({"global"}, {"global"}, None),
+            ({"global"}, {"IN"}, "country_denied"),
+            ({"global"}, {"US"}, "country_denied"),
+            ({"global"}, {"IN", "US"}, "country_denied"),
+            ({"global", "US"}, {"global"}, "country_denied"),
+            ({"global", "US"}, {"US"}, "country_denied"),
+            ({"global", "US"}, {"global", "US"}, None),
+            ({"world"}, {"world"}, "unknown_country"),
+            ({"us"}, {"us"}, "unknown_country"),
+            ({"GLOBAL"}, {"GLOBAL"}, "unknown_country"),
+        )
+        for route, rule, reason in cases:
+            with self.subTest(route=sorted(route), rule=sorted(rule)):
+                recorded = RecordedCloudflare()
+                policy = cloudflare_policy(
+                    "knowledge", route=frozenset(route), rule=frozenset(rule)
+                )
+                embeddings = RemoteEmbeddings(ROUTE, policy, replay=recorded.transport)
+                if reason is None:
+                    self.assertEqual(
+                        embeddings.embed_query("made-up guide"), [13.0, 1.0, 0.0]
+                    )
+                    self.assertEqual(len(recorded.requests), 1)
+                    continue
+                with self.assertRaises(PolicyDenied) as denial:
+                    embeddings.embed_query("made-up guide")
+                self.assertEqual(denial.exception.denial.reason, reason)
+                self.assertEqual(recorded.requests, [])
+
 
 class SupportCheckTest(unittest.TestCase):
     def test_malformed_support_verdict_refuses_without_leaking_model_text(self):
@@ -200,37 +236,6 @@ class SupportCheckTest(unittest.TestCase):
         )
         self.assertEqual(answer.status, "do_not_know")
         self.assertEqual(support.supported.call_args.args[-1].quote, quote)
-
-    def test_global_route_reaches_cloudflare_only_through_a_rule_naming_global(self):
-        cases = (
-            ({"global"}, {"global"}, None),
-            ({"global"}, {"IN"}, "country_denied"),
-            ({"global"}, {"US"}, "country_denied"),
-            ({"global"}, {"IN", "US"}, "country_denied"),
-            ({"global", "US"}, {"global"}, "country_denied"),
-            ({"global", "US"}, {"US"}, "country_denied"),
-            ({"global", "US"}, {"global", "US"}, None),
-            ({"world"}, {"world"}, "unknown_country"),
-            ({"us"}, {"us"}, "unknown_country"),
-            ({"GLOBAL"}, {"GLOBAL"}, "unknown_country"),
-        )
-        for route, rule, reason in cases:
-            with self.subTest(route=sorted(route), rule=sorted(rule)):
-                recorded = RecordedCloudflare()
-                policy = cloudflare_policy(
-                    "knowledge", route=frozenset(route), rule=frozenset(rule)
-                )
-                embeddings = RemoteEmbeddings(ROUTE, policy, replay=recorded.transport)
-                if reason is None:
-                    self.assertEqual(
-                        embeddings.embed_query("made-up guide"), [13.0, 1.0, 0.0]
-                    )
-                    self.assertEqual(len(recorded.requests), 1)
-                    continue
-                with self.assertRaises(PolicyDenied) as denial:
-                    embeddings.embed_query("made-up guide")
-                self.assertEqual(denial.exception.denial.reason, reason)
-                self.assertEqual(recorded.requests, [])
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 import asyncio
 import unittest
 from decimal import Decimal
+from importlib.util import find_spec
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -202,6 +203,9 @@ class FoundationTest(unittest.TestCase):
                 "fixture documents"
             )
 
+    @unittest.skipUnless(
+        find_spec("langchain_cloudflare"), "Requires the Cloudflare extra"
+    )
     def test_rate_limit_waits_before_retry_and_keeps_the_stream(self):
         policy = replay_router({}).policy
         route = ModelRoute(

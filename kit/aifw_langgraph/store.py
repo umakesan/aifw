@@ -136,7 +136,7 @@ def load_draft(document_type: DocumentType[F], payload: str) -> Draft[F]:
     return draft
 
 
-class PostgresReviewStore:
+class PostgresReviewStore(ReviewStore[PostgresTx]):
     """Reference `ReviewStore[PostgresTx]` and `Staging` in the product database."""
 
     def __init__(self, dsn: str):
