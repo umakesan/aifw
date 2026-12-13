@@ -1,6 +1,6 @@
 """A product-owned Pipecat call and its source-located notes."""
 
-from contextlib import ExitStack
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from typing import Generic, Literal, TypeVar
 
@@ -111,13 +111,20 @@ class VoiceSession(Generic[F]):
                 "voice.tts": self.settings.tts_service,
             }
         )
-        with ExitStack() as metered:
+        async with AsyncExitStack() as metered:
+            usage = {}
             if self.models.meter is not None:
                 for part, service in services.items():
-                    metered.enter_context(self.models.meter.measure(part, service))
+                    usage[part] = await metered.enter_async_context(
+                        self.models.meter.ameasure(part, service)
+                    )
             from aifw.voice.pipecat_pipeline import run_call
 
-            return await run_call(self)
+            record = await run_call(self, usage)
+            if record.ended == "failed":
+                for report in usage.values():
+                    report.failed = True
+            return record
 
 
 def call_notes(record: CallRecord, plan: CallPlan[F], models: ModelRouter) -> Draft[F]:

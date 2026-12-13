@@ -1,5 +1,6 @@
 """Installation rules and enforcement before any outside payload is sent."""
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -13,17 +14,21 @@ from aifw.core.contracts import Contract, NonEmpty
 AREAS = frozenset({"local", "global"})
 
 
+def valid_country(country: str) -> bool:
+    return country in AREAS or re.fullmatch(r"[A-Z]{2}", country) is not None
+
+
 class Route(Contract):
     service: NonEmpty
     endpoint: NonEmpty
     countries: frozenset[str] = frozenset()
-    keeps_data_days: Annotated[int, Field(ge=0)] | None = None
+    keeps_data_days: Annotated[int, Field(strict=True, ge=0)] | None = None
 
 
 class DataRule(Contract):
     services: frozenset[str]
     countries: frozenset[str]
-    max_keep_days: Annotated[int, Field(ge=0)]
+    max_keep_days: Annotated[int, Field(strict=True, ge=0)]
 
 
 @dataclass(frozen=True)
@@ -66,11 +71,7 @@ def admit(
     rule = rules.get(data_class)
     if rule is None or route.service not in rule.services:
         return Denied(route.service, "service_denied")
-    if not route.countries or any(
-        country not in AREAS
-        and (len(country) != 2 or not country.isascii() or not country.isupper())
-        for country in route.countries
-    ):
+    if not route.countries or not all(map(valid_country, route.countries)):
         return Denied(route.service, "unknown_country")
     if not route.countries.issubset(rule.countries):
         return Denied(route.service, "country_denied")

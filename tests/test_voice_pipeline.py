@@ -50,9 +50,11 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
         from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
         from langchain_core.messages import AIMessage
         from pydantic import SecretStr
+        from test_voice import RecordingSink
         from websockets.asyncio.client import connect
 
         from aifw.core.models import ModelRoute, ModelRouter, Selection
+        from aifw.core.usage import Price, UsageMeter
         from aifw.policy import DataRule, Policy, Route
         from aifw.voice import PhoneLine, VoiceSession, VoiceSettings
 
@@ -107,13 +109,27 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
                         quiet = 0 if voiced else quiet + 1
                         if voiced and not speaking:
                             speaking = True
-                            if response is not None:
+                            interrupted = response is not None and not response.done()
+                            if interrupted:
                                 response.cancel()
                             await send(
                                 "input_audio_buffer.speech_started",
                                 audio_start_ms=0,
                                 item_id="caller",
                             )
+                            if interrupted:
+                                await send(
+                                    "response.done",
+                                    response={
+                                        "id": "r1",
+                                        "status": "cancelled",
+                                        "usage": {
+                                            "input_tokens": 12,
+                                            "output_tokens": 3,
+                                            "total_tokens": 15,
+                                        },
+                                    },
+                                )
                         if speaking and quiet >= 10:
                             speaking = False
                             await send(
@@ -199,6 +215,7 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
             },
             {"call_audio": rules, "call_text": rules},
         )
+        sink = RecordingSink()
         models = ModelRouter(
             policy,
             {"fixture": ModelRoute("openai", "model", "synthetic")},
@@ -208,6 +225,9 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
                     messages=iter([AIMessage(content="ಇದು ಕೇವಲ ಒಂದು ಕಲ್ಪಿತ ಉತ್ತರ.")])
                 ),
             },
+            meter=UsageMeter(
+                "synthetic-voice", sink, prices={"realtime": Price(1000, 2000, 100)}
+            ),
         )
 
         @app.websocket("/phone")
@@ -303,6 +323,17 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
                     while not results:
                         await asyncio.sleep(0.01)
                 self.assertEqual(results[0].mode, mode)
+                usage = {row.part: row for row in sink.rows}
+                if mode == "live":
+                    row = usage["voice.live"]
+                    self.assertEqual(
+                        (row.input_tokens, row.output_tokens, row.cost_paise),
+                        (12, 3, 18),
+                    )
+                else:
+                    self.assertGreater(usage["voice.stt"].audio_seconds, 0)
+                    self.assertGreater(usage["voice.tts"].characters, 0)
+                    self.assertIn("voice.reply", usage)
         finally:
             server.should_exit = True
             await asyncio.wait_for(server_task, 6)

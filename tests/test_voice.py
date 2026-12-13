@@ -1,14 +1,18 @@
 import asyncio
+import sys
+import threading
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from pydantic import SecretStr
 
 from aifw.core.contracts import CallMoment
 from aifw.core.models import ModelRouter
 from aifw.core.settings import load_installation
-from aifw.core.usage import LimitReached, UsageMeter
+from aifw.core.usage import LimitReached, Price, UsageMeter
 from aifw.policy import DataRule, Policy, PolicyDenied, Route
 from aifw.voice import (
     CallRecord,
@@ -25,6 +29,32 @@ PHONE = "wss://phone.invalid/stream"
 FRAME_MS = 20
 STEP_SETTINGS = """
 product = "synthetic-voice"
+
+[routes.sarvam-stt]
+service = "sarvam-stt"
+endpoint = "wss://speech.invalid/stt"
+countries = ["IN"]
+keeps_data_days = 0
+
+[routes.sarvam-tts]
+service = "sarvam-tts"
+endpoint = "wss://speech.invalid/tts"
+countries = ["IN"]
+keeps_data_days = 0
+
+[routes.model]
+service = "model"
+endpoint = "http://127.0.0.1:9/model"
+countries = ["local"]
+keeps_data_days = 0
+
+[models.fixture]
+provider = "replay"
+service = "model"
+model = "synthetic"
+
+[purposes."voice.reply"]
+primary = "fixture"
 
 [voice]
 mode = "step"
@@ -74,12 +104,157 @@ def live_policy(realtime_country: str) -> Policy:
 class RecordingSink:
     def __init__(self):
         self.finished: list[tuple[str, str, str]] = []
+        self.rows = []
+        self.threads = []
 
     def reserve(self, key, product, month, upper_paise, limit_paise) -> bool:
+        self.threads.append(threading.get_ident())
         return True
 
     def finish(self, key, month, usage) -> None:
+        self.rows.append(usage)
+        self.threads.append(threading.get_ident())
         self.finished.append((usage.part, usage.service, usage.outcome))
+
+
+def live_session(sink):
+    policy = live_policy("IN")
+    meter = UsageMeter(
+        "synthetic-voice", sink, prices={"realtime": Price(1000, 2000, 100)}
+    )
+    line = PhoneLine(object(), "synthetic-session", "synthetic-stream", PHONE)
+    return VoiceSession(line, plan(), policy, ModelRouter(policy, {}, {}, meter=meter))
+
+
+def pipeline(run_call):
+    return patch.dict(
+        sys.modules, {"aifw.voice.pipecat_pipeline": SimpleNamespace(run_call=run_call)}
+    )
+
+
+class VoiceAccountingTest(unittest.IsolatedAsyncioTestCase):
+    async def test_returned_failure_settles_as_failed(self):
+        sink = RecordingSink()
+        partial = CallRecord(session_id="synthetic", mode="live", ended="failed")
+
+        async def fail(session, usage=None):
+            return partial
+
+        with pipeline(fail):
+            self.assertIs(await live_session(sink).run(), partial)
+        self.assertEqual(sink.finished, [("voice.live", "realtime", "failed")])
+        self.assertIsNone(sink.rows[0].cost_paise)
+
+    async def test_realtime_reports_accumulate_even_on_failure(self):
+        sink = RecordingSink()
+
+        async def call(session, usage=None):
+            if usage:
+                usage["voice.live"].add_tokens(4, 2)
+                usage["voice.live"].add_tokens(6, 3)
+            return CallRecord(session_id="synthetic", mode="live", ended="failed")
+
+        with pipeline(call):
+            await live_session(sink).run()
+        (row,) = sink.rows
+        self.assertEqual(
+            (row.input_tokens, row.output_tokens, row.cost_paise, row.outcome),
+            (10, 5, 20, "failed"),
+        )
+
+    async def test_sarvam_counts_seconds_and_characters_per_service(self):
+        sink = RecordingSink()
+        prices = {
+            "stt": Price(0, 0, 100, paise_per_audio_second=3),
+            "tts": Price(0, 0, 100, paise_per_thousand_characters=250),
+        }
+        meter = UsageMeter("synthetic-voice", sink, prices=prices)
+        async with (
+            meter.ameasure("voice.stt", "stt") as stt,
+            meter.ameasure("voice.tts", "tts") as tts,
+        ):
+            stt.add_audio(0.75)
+            stt.add_audio(0.5)
+            tts.add_characters(5)
+            tts.add_characters(3)
+        rows = {row.part: row for row in sink.rows}
+        self.assertEqual(
+            (rows["voice.stt"].audio_seconds, rows["voice.stt"].cost_paise), (1.25, 4)
+        )
+        self.assertEqual(
+            (rows["voice.tts"].characters, rows["voice.tts"].cost_paise), (8, 2)
+        )
+        self.assertTrue(
+            all(
+                row.input_tokens is None and row.output_tokens is None
+                for row in sink.rows
+            )
+        )
+
+    async def test_cancellation_during_finish_drains_the_settlement(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        class Waiting(RecordingSink):
+            def finish(self, *args):
+                started.set()
+                release.wait(timeout=2)
+                super().finish(*args)
+
+        async def call(session, usage):
+            usage["voice.live"].add_tokens(5, 2)
+            return CallRecord(session_id="synthetic", mode="live", ended="goodbye")
+
+        sink = Waiting()
+        with pipeline(call):
+            task = asyncio.create_task(live_session(sink).run())
+            self.assertTrue(await asyncio.to_thread(started.wait, 2))
+            task.cancel()
+            await asyncio.sleep(0)
+            self.assertFalse(task.done())
+            release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertEqual(sink.finished, [("voice.live", "realtime", "ok")])
+        self.assertEqual(sink.rows[0].cost_paise, 9)
+
+    async def test_voice_accounting_runs_off_the_event_loop(self):
+        sink = RecordingSink()
+
+        async def call(session, usage=None):
+            return CallRecord(session_id="synthetic", mode="live", ended="goodbye")
+
+        with pipeline(call):
+            await live_session(sink).run()
+        self.assertEqual(len(sink.threads), 2)
+        self.assertNotIn(threading.get_ident(), sink.threads)
+
+    async def test_cancellation_during_reserve_cannot_orphan_the_call(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        class Waiting(RecordingSink):
+            def reserve(self, *args):
+                started.set()
+                release.wait(timeout=2)
+                return super().reserve(*args)
+
+        sink = Waiting()
+        sent = []
+
+        async def call(session, usage=None):
+            sent.append(True)
+            return CallRecord(session_id="synthetic", mode="live", ended="goodbye")
+
+        with pipeline(call):
+            task = asyncio.create_task(live_session(sink).run())
+            self.assertTrue(await asyncio.to_thread(started.wait, 2))
+            task.cancel()
+            release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertEqual(sent, [])
+        self.assertEqual(sink.finished, [("voice.live", "realtime", "failed")])
 
 
 class VoiceContractTest(unittest.TestCase):

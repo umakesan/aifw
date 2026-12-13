@@ -180,6 +180,11 @@ def _blocks(node: dict[str, Any]) -> Iterator[dict[str, Any]]:
 
 
 def datalab_locations(source: SourceRef, response: dict[str, Any]) -> tuple[Proof, ...]:
+    if (
+        response.get("success") is False
+        or response.get("status", "complete") != "complete"
+    ):
+        raise ReaderError("Datalab could not read the source")
     root = response.get("json")
     if not isinstance(root, dict) or not isinstance(
         pages := root.get("children"), list
@@ -260,7 +265,11 @@ class DatalabReader:
                 )
                 response.raise_for_status()
                 result = response.json()
-                if not isinstance(result, dict):
+                if (
+                    not isinstance(result, dict)
+                    or result.get("success") is False
+                    or result.get("status") in {"failed", "error"}
+                ):
                     raise ReaderError("Invalid Datalab response")
                 if "json" not in result:
                     poll = result.get("request_check_url")
@@ -283,7 +292,7 @@ class DatalabReader:
                         sleep(min(self.poll_seconds, max(0, deadline - monotonic())))
                     else:
                         raise ReaderError("Datalab reading deadline exceeded")
-            return datalab_locations(source, result)
+                return datalab_locations(source, result)
         except (httpx.HTTPError, TypeError, AttributeError, ValueError) as error:
             if isinstance(error, ReaderError):
                 raise

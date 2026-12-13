@@ -1,13 +1,24 @@
 """Record content-free usage and reserve a capped call before dispatch."""
 
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+import asyncio
+import math
+import sys
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Literal, Protocol
+from decimal import Decimal
+from types import MappingProxyType
+from typing import Literal, ParamSpec, Protocol, TypeVar
 from uuid import uuid4
 
 from langchain_core.callbacks import UsageMetadataCallbackHandler
+from langchain_core.messages.ai import add_usage
+from pydantic import StrictInt
+
+
+def _count(value: object) -> bool:
+    return type(value) is int and value >= 0
 
 
 @dataclass(frozen=True)
@@ -20,42 +31,84 @@ class Usage:
     output_tokens: int | None
     cost_paise: int | None
     outcome: Literal["ok", "failed", "limit_reached"]
+    audio_seconds: float | None = None
+    characters: int | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("input_tokens", "output_tokens", "characters", "cost_paise"):
+            value = getattr(self, name)
+            if value is not None and not _count(value):
+                object.__setattr__(self, name, None)
+                object.__setattr__(self, "cost_paise", None)
+        if self.audio_seconds is not None and not _duration(self.audio_seconds):
+            object.__setattr__(self, "audio_seconds", None)
+            object.__setattr__(self, "cost_paise", None)
+
+
+def _duration(value: object) -> bool:
+    return (
+        isinstance(value, (float, int))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value >= 0
+    )
 
 
 @dataclass(frozen=True)
 class Price:
-    input_paise_per_thousand: int
-    output_paise_per_thousand: int
-    upper_paise: int
+    input_paise_per_thousand: StrictInt
+    output_paise_per_thousand: StrictInt
+    upper_paise: StrictInt
+    paise_per_audio_second: StrictInt | None = None
+    paise_per_thousand_characters: StrictInt | None = None
 
     def __post_init__(self) -> None:
-        if (
-            min(
-                self.input_paise_per_thousand,
-                self.output_paise_per_thousand,
-                self.upper_paise,
+        rates = (
+            self.input_paise_per_thousand,
+            self.output_paise_per_thousand,
+            self.upper_paise,
+        )
+        if not all(map(_count, rates)) or any(
+            rate is not None and not _count(rate)
+            for rate in (
+                self.paise_per_audio_second,
+                self.paise_per_thousand_characters,
             )
-            < 0
         ):
-            raise ValueError("Prices cannot be negative")
+            raise ValueError("Prices must be nonnegative integers")
 
-    def charge(self, input_tokens: int, output_tokens: int) -> int:
+    def charge(self, input_tokens: int, output_tokens: int) -> int | None:
+        if not _count(input_tokens) or not _count(output_tokens):
+            return None
         numerator = (
             input_tokens * self.input_paise_per_thousand
             + output_tokens * self.output_paise_per_thousand
         )
         return (numerator + 999) // 1000
 
+    def covers(
+        self, max_input_tokens: int | None, max_output_tokens: int | None
+    ) -> bool:
+        """Check the adapter's enforced maxima, including every priced unit."""
+        if self.paise_per_audio_second or self.paise_per_thousand_characters:
+            return False
+        if self.input_paise_per_thousand and not _count(max_input_tokens):
+            return False
+        if self.output_paise_per_thousand and not _count(max_output_tokens):
+            return False
+        if not self.upper_paise and (
+            self.input_paise_per_thousand or self.output_paise_per_thousand
+        ):
+            return False
+        maximum = self.charge(max_input_tokens or 0, max_output_tokens or 0)
+        return maximum is not None and maximum <= self.upper_paise
+
 
 ChargeBasis = Literal["cost", "bound", "none"]
 
 
 def reconcile(usage: Usage, reserved_paise: int) -> tuple[int, ChargeBasis]:
-    """What a finished call adds to the month's spend, and on what basis.
-
-    A known cost is booked. A successful call with no cost books its
-    reservation, the bounded upper charge. Any other call books nothing.
-    """
+    """Book a known cost, or the bound on success with no cost report."""
     if usage.cost_paise is not None:
         return usage.cost_paise, "cost"
     if usage.outcome == "ok" and reserved_paise > 0:
@@ -89,6 +142,107 @@ class LimitReached(PermissionError):
     reason = "limit_reached"
 
 
+class CallUsage(UsageMetadataCallbackHandler):
+    """One model attempt or direct service, with incremental Pipecat counters."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.failed = False
+        self._invalid = False
+        self._seconds: Decimal | None = None
+        self._characters: int | None = None
+
+    def add_tokens(self, inputs: int, outputs: int) -> None:
+        if not _count(inputs) or not _count(outputs):
+            self._invalid = True
+            return
+        self.usage_metadata["realtime"] = add_usage(
+            self.usage_metadata.get("realtime"),
+            {
+                "input_tokens": inputs,
+                "output_tokens": outputs,
+                "total_tokens": inputs + outputs,
+            },
+        )
+
+    def add_audio(self, seconds: float) -> None:
+        if _duration(seconds):
+            self._seconds = (self._seconds or Decimal(0)) + Decimal(str(seconds))
+        else:
+            self._invalid = True
+
+    def add_characters(self, count: int) -> None:
+        if _count(count):
+            self._characters = (self._characters or 0) + count
+        else:
+            self._invalid = True
+
+    def report(
+        self, product: str, part: str, service: str, at: datetime, price: Price | None
+    ) -> Usage:
+        outcome: Literal["failed", "ok"] = "failed" if self.failed else "ok"
+        inputs = outputs = cost = None
+        details = self.usage_metadata.values()
+        if self._invalid or any(
+            not isinstance(detail, Mapping)
+            or not _count(detail.get("input_tokens"))
+            or not _count(detail.get("output_tokens"))
+            or not _count(detail.get("total_tokens", 0))
+            for detail in details
+        ):
+            return Usage(product, part, service, at, None, None, None, outcome)
+        if details:
+            inputs = sum(detail["input_tokens"] for detail in details)
+            outputs = sum(detail["output_tokens"] for detail in details)
+            if price:
+                cost = price.charge(inputs, outputs)
+        elif (
+            price
+            and self._seconds is not None
+            and price.paise_per_audio_second is not None
+        ):
+            cost = math.ceil(self._seconds * price.paise_per_audio_second)
+        elif (
+            price
+            and self._characters is not None
+            and price.paise_per_thousand_characters is not None
+        ):
+            cost = (
+                self._characters * price.paise_per_thousand_characters + 999
+            ) // 1000
+        return Usage(
+            product,
+            part,
+            service,
+            at,
+            inputs,
+            outputs,
+            cost,
+            outcome,
+            float(self._seconds) if self._seconds is not None else None,
+            self._characters,
+        )
+
+
+P = ParamSpec("P")
+T = TypeVar("T")
+
+
+async def _offload(operation: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
+    """Drain the transaction before delivering cancellation to the caller."""
+    task = asyncio.create_task(asyncio.to_thread(operation, *args, **kwargs))
+    cancelled = None
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError as error:
+            cancelled = error
+    result = task.result()
+    if cancelled:
+        raise cancelled
+    return result
+
+
 @dataclass(frozen=True)
 class UsageMeter:
     """Meter calls to priced services. `prices` are keyed by service."""
@@ -99,18 +253,31 @@ class UsageMeter:
     prices: Mapping[str, Price] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if not self.product or (self.limit_paise is not None and self.limit_paise < 0):
+        if not self.product or (
+            self.limit_paise is not None and not _count(self.limit_paise)
+        ):
             raise ValueError("The meter needs a product and a nonnegative limit")
+        if not isinstance(self.prices, MappingProxyType):
+            object.__setattr__(self, "prices", MappingProxyType(dict(self.prices)))
 
     @contextmanager
     def measure(
-        self, part: str, service: str
-    ) -> Iterator[UsageMetadataCallbackHandler]:
+        self,
+        part: str,
+        service: str,
+        *,
+        max_input_tokens: int | None = None,
+        max_output_tokens: int | None = None,
+    ) -> Iterator[CallUsage]:
+        """Reserve before dispatch. Only pass hard limits enforced by the adapter."""
         price = self.prices.get(service)
         now = datetime.now(UTC)
         month = now.strftime("%Y-%m")
         key = uuid4().hex
-        if (self.limit_paise is not None and price is None) or not self.sink.reserve(
+        bounded = price is not None and price.covers(
+            max_input_tokens, max_output_tokens
+        )
+        if (self.limit_paise is not None and not bounded) or not self.sink.reserve(
             key,
             self.product,
             month,
@@ -126,35 +293,37 @@ class UsageMeter:
             )
             raise LimitReached("Monthly limit reached or call price is unbounded")
 
-        handler = UsageMetadataCallbackHandler()
-        succeeded = False
+        handler = CallUsage()
         try:
             yield handler
-            succeeded = True
+        except BaseException:
+            handler.failed = True
+            raise
         finally:
-            usage = tuple(handler.usage_metadata.values())
-            input_tokens = (
-                sum(detail["input_tokens"] for detail in usage) if usage else None
-            )
-            output_tokens = (
-                sum(detail["output_tokens"] for detail in usage) if usage else None
-            )
-            cost = (
-                price.charge(input_tokens, output_tokens)
-                if price and input_tokens is not None and output_tokens is not None
-                else None
-            )
             self.sink.finish(
-                key,
-                month,
-                Usage(
-                    self.product,
-                    part,
-                    service,
-                    now,
-                    input_tokens,
-                    output_tokens,
-                    cost,
-                    "ok" if succeeded else "failed",
-                ),
+                key, month, handler.report(self.product, part, service, now, price)
             )
+
+    @asynccontextmanager
+    async def ameasure(
+        self,
+        part: str,
+        service: str,
+        *,
+        max_input_tokens: int | None = None,
+        max_output_tokens: int | None = None,
+    ) -> AsyncIterator[CallUsage]:
+        stack = ExitStack()
+        scope = self.measure(
+            part,
+            service,
+            max_input_tokens=max_input_tokens,
+            max_output_tokens=max_output_tokens,
+        )
+        try:
+            yield await _offload(stack.enter_context, scope)
+        except BaseException:
+            await _offload(stack.__exit__, *sys.exc_info())
+            raise
+        else:
+            await _offload(stack.close)

@@ -79,6 +79,7 @@ def _provider_chat(
     sync: httpx.Client,
     async_: httpx.AsyncClient,
     transport: _ModelTransport,
+    max_output_tokens: int | None,
 ) -> BaseChatModel:
     key = config.api_key.get_secret_value() if config.api_key is not None else None
     if config.provider != "ollama" and not key:
@@ -91,6 +92,7 @@ def _provider_chat(
             model=config.model,
             base_url=endpoint,
             api_key=config.api_key,
+            max_tokens=max_output_tokens,
             max_retries=0,
             http_client=sync,
             http_async_client=async_,
@@ -103,6 +105,7 @@ def _provider_chat(
             model=config.model,
             base_url=endpoint,
             api_key=config.api_key,
+            max_tokens=max_output_tokens,
             max_retries=0,
             http_client=sync,
             http_async_client=async_,
@@ -116,6 +119,7 @@ def _provider_chat(
             base_url=endpoint,
             api_key=config.api_key,
             vertexai=False,
+            max_tokens=max_output_tokens,
             max_retries=0,
             timeout=config.timeout_seconds,
             client_args={
@@ -146,6 +150,8 @@ def _provider_chat(
         async_.headers["Authorization"] = f"Bearer {key}"
         return ChatCloudflareWorkersAI(
             model_name=config.model,
+            max_tokens=max_output_tokens,
+            max_retries=0,
             cloudflare_account_id=config.account_id,
             cloudflare_api_token=config.api_key,
             cloudflare_api_base=endpoint,
@@ -207,31 +213,66 @@ class ModelRouter:
         }
         return httpx.Client(**options), httpx.AsyncClient(**options), transport
 
+    def _output_limit(self, name: str, config: ModelRoute) -> int | None:
+        """Pass a hard generation limit only to adapters that enforce max_tokens."""
+        if self.meter is None or self.meter.limit_paise is None or name in self.replay:
+            return None
+        if config.provider not in {
+            "openai",
+            "vercel",
+            "anthropic",
+            "google_genai",
+            "cloudflare",
+        }:
+            return None
+        price = self.meter.prices.get(config.service)
+        if price is None or not price.output_paise_per_thousand:
+            return None
+        return (price.upper_paise * 1000 // price.output_paise_per_thousand) or None
+
     @contextmanager
-    def _chat(self, name: str, data_class: str):
+    def _chat(self, name: str, data_class: str, purpose: str):
         config, endpoint = self._authorized(name, data_class)
-        if name in self.replay:
-            yield self.replay[name]()
-            return
-        sync, async_, transport = self._clients(config, endpoint, data_class)
-        with sync:
-            yield _provider_chat(config, endpoint, sync, async_, transport)
+        limit = self._output_limit(name, config)
+        scope = (
+            self.meter.measure(purpose, config.service, max_output_tokens=limit)
+            if self.meter
+            else nullcontext()
+        )
+        with scope as usage, tracing_context(enabled=False):
+            if name in self.replay:
+                yield self.replay[name](), usage
+                return
+            sync, async_, transport = self._clients(config, endpoint, data_class)
+            with sync:
+                yield (
+                    _provider_chat(config, endpoint, sync, async_, transport, limit),
+                    usage,
+                )
 
     @asynccontextmanager
-    async def _achat(self, name: str, data_class: str):
+    async def _achat(self, name: str, data_class: str, purpose: str):
         config, endpoint = self._authorized(name, data_class)
-        if name in self.replay:
-            yield self.replay[name]()
-            return
-        sync, async_, transport = self._clients(config, endpoint, data_class)
-        with sync:
-            async with async_:
-                yield _provider_chat(config, endpoint, sync, async_, transport)
-
-    def _measure(self, name: str, purpose: str):
-        if self.meter is None:
-            return nullcontext()
-        return self.meter.measure(purpose, self.models[name].service)
+        limit = self._output_limit(name, config)
+        scope = (
+            self.meter.ameasure(purpose, config.service, max_output_tokens=limit)
+            if self.meter
+            else nullcontext()
+        )
+        async with scope as usage:
+            with tracing_context(enabled=False):
+                if name in self.replay:
+                    yield self.replay[name](), usage
+                    return
+                sync, async_, transport = self._clients(config, endpoint, data_class)
+                with sync:
+                    async with async_:
+                        yield (
+                            _provider_chat(
+                                config, endpoint, sync, async_, transport, limit
+                            ),
+                            usage,
+                        )
 
     def _routed(self, purpose: str, choice: Callable[[str], Runnable]) -> Runnable:
         """Try each model in order, `attempts` times, while sends fail in transit."""
@@ -250,24 +291,16 @@ class ModelRouter:
     ) -> Runnable:
         def choice(name: str) -> Runnable:
             def invoke(payload, config):
-                with (
-                    self._chat(name, data_class) as model,
-                    self._measure(name, purpose) as usage,
-                    tracing_context(enabled=False),
-                ):
+                with self._chat(name, data_class, purpose) as (model, usage):
                     return model.with_structured_output(schema).invoke(
                         payload, _metered(config, usage)
                     )
 
             async def ainvoke(payload, config):
-                async with self._achat(name, data_class) as model:
-                    with (
-                        self._measure(name, purpose) as usage,
-                        tracing_context(enabled=False),
-                    ):
-                        return await model.with_structured_output(schema).ainvoke(
-                            payload, _metered(config, usage)
-                        )
+                async with self._achat(name, data_class, purpose) as (model, usage):
+                    return await model.with_structured_output(schema).ainvoke(
+                        payload, _metered(config, usage)
+                    )
 
             return RunnableLambda(invoke, afunc=ainvoke, name=name)
 
@@ -278,23 +311,13 @@ class ModelRouter:
 
         def choice(name: str) -> Runnable:
             def stream(payload, config):
-                with (
-                    self._chat(name, data_class) as model,
-                    self._measure(name, purpose) as usage,
-                    tracing_context(enabled=False),
-                ):
+                with self._chat(name, data_class, purpose) as (model, usage):
                     yield from model.stream(payload, _metered(config, usage))
 
             async def astream(payload, config):
-                async with self._achat(name, data_class) as model:
-                    with (
-                        self._measure(name, purpose) as usage,
-                        tracing_context(enabled=False),
-                    ):
-                        async for chunk in model.astream(
-                            payload, _metered(config, usage)
-                        ):
-                            yield chunk
+                async with self._achat(name, data_class, purpose) as (model, usage):
+                    async for chunk in model.astream(payload, _metered(config, usage)):
+                        yield chunk
 
             return RunnableLambda(stream, afunc=astream, name=name)
 

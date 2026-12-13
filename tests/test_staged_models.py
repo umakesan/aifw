@@ -11,6 +11,7 @@ from aifw.core.settings import Installation, load_installation
 from aifw.documents.readers import DoclingReader
 from aifw.vision import ScopedAssets, clean_image, inspect
 from examples.doctornet_guide import ENGLISH, TAMIL
+from examples.replay import SETTINGS
 from examples.retailsync_invoice import (
     invoice_models,
     invoice_photo,
@@ -26,7 +27,9 @@ E5_REVISION = os.getenv("AIFW_E5_REVISION")
 def retailsync(reader: str) -> Installation:
     with TemporaryDirectory() as folder:
         path = Path(folder) / "retailsync.toml"
-        path.write_text(f'product = "retailsync"\nreader = "{reader}"\n')
+        path.write_text(
+            f'reader = "{reader}"\n' + (SETTINGS / "replay.toml").read_text()
+        )
         return load_installation(path, secrets={})
 
 
@@ -42,7 +45,8 @@ class StagedModelsTest(unittest.TestCase):
         assets = ScopedAssets(
             {(scope.product_id, scope.case_id, photo.reference): photo}
         )
-        datalab, _ = invoice_reader()
+        owner = retailsync("datalab")
+        datalab, _ = invoice_reader(installation=owner)
         docling = DoclingReader(artifacts_path=Path(DOCLING_ASSETS))
         readers = {"docling": docling, "datalab": datalab}
         first = inspect(
@@ -50,7 +54,7 @@ class StagedModelsTest(unittest.TestCase):
             scope,
             assets,
             invoice_type(),
-            retailsync("datalab").reader(readers),
+            owner.reader(readers),
             invoice_models(),
         )
         safe_photo = SourceRef(

@@ -2,6 +2,7 @@ import asyncio
 import unittest
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import Mock
 
 import httpx
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
@@ -14,6 +15,7 @@ from aifw.core.models import ModelRoute, ModelRouter, Selection
 from aifw.core.proofs import ProofReport, check_proofs
 from aifw.core.review import ReviewRule, review_mark
 from aifw.core.settings import load_installation
+from aifw.core.usage import UsageSink
 from aifw.documents import DocumentType, SourceRef, extract
 from aifw.documents.extraction import Candidates
 from aifw.extraction import Evidence, ExtractedField
@@ -173,7 +175,9 @@ class FoundationTest(unittest.TestCase):
         for name, delivered in (("india.toml", 0), ("us.toml", 1)):
             with self.subTest(settings=name):
                 requests.clear()
-                policy = load_installation(SETTINGS / name, secrets=KEYS).policy
+                policy = load_installation(
+                    SETTINGS / name, secrets=KEYS, sink=Mock(spec=UsageSink)
+                ).policy
                 guard = GuardedTransport(policy, "claude", "bank_statement", stand_in)
                 with httpx.Client(transport=guard) as client:
                     with self.assertRaises(PolicyDenied):
@@ -212,7 +216,10 @@ class FoundationTest(unittest.TestCase):
             for name in ("statement-reader", "statement-backup")
         }
         models = load_installation(
-            SETTINGS / "india.toml", secrets={}, replay=replay
+            SETTINGS / "india.toml",
+            secrets={},
+            replay=replay,
+            sink=Mock(spec=UsageSink),
         ).models
         with self.assertRaises(PolicyDenied) as denial:
             models.structured(
@@ -244,7 +251,10 @@ class FoundationTest(unittest.TestCase):
                         ),
                     }
                     chat = load_installation(
-                        SETTINGS / settings, secrets={}, replay=replay
+                        SETTINGS / settings,
+                        secrets={},
+                        replay=replay,
+                        sink=Mock(spec=UsageSink),
                     ).models.chat_model("documents.extract", "bank_statement")
                     if reply is None:
                         with self.assertRaises(PolicyDenied) as denial:

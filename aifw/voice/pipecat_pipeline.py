@@ -2,7 +2,7 @@
 
 import asyncio
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any, cast
 
@@ -12,8 +12,14 @@ from pipecat.frames.frames import (
     EndFrame,
     Frame,
     InputAudioRawFrame,
+    MetricsFrame,
     VADUserStartedSpeakingFrame,
     VADUserStoppedSpeakingFrame,
+)
+from pipecat.metrics.metrics import (
+    LLMUsageMetricsData,
+    STTUsageMetricsData,
+    TTSUsageMetricsData,
 )
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
@@ -35,6 +41,7 @@ from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 from websockets.asyncio.client import connect
 
+from aifw.core.usage import CallUsage
 from aifw.voice import CallRecord, VoiceSession
 from aifw.voice.turns import TurnClock
 
@@ -219,12 +226,32 @@ def _step(session: VoiceSession):
     return stt, SileroVADAnalyzer(), LangchainProcessor(reply), tts
 
 
-async def run_call(session: VoiceSession) -> CallRecord:
+def _collect_usage(service: FrameProcessor, report: CallUsage) -> None:
+    @service.event_handler("on_before_push_frame")
+    async def on_frame(processor, frame):
+        if not isinstance(frame, MetricsFrame):
+            return
+        for metric in frame.data:
+            if metric.processor != processor.name:
+                continue
+            if isinstance(metric, LLMUsageMetricsData):
+                report.add_tokens(
+                    metric.value.prompt_tokens, metric.value.completion_tokens
+                )
+            elif isinstance(metric, STTUsageMetricsData):
+                report.add_audio(metric.value.audio_seconds)
+            elif isinstance(metric, TTSUsageMetricsData):
+                report.add_characters(metric.value)
+
+
+async def run_call(session: VoiceSession, usage: Mapping[str, CallUsage]) -> CallRecord:
     with _QUIET.during_call():
-        return await _run_call(session)
+        return await _run_call(session, usage)
 
 
-async def _run_call(session: VoiceSession) -> CallRecord:
+async def _run_call(
+    session: VoiceSession, usage: Mapping[str, CallUsage]
+) -> CallRecord:
     line = session.line
 
     def authorize_phone() -> None:
@@ -243,9 +270,15 @@ async def _run_call(session: VoiceSession) -> CallRecord:
     heard = _AudioClock(clock)
     if session.settings.mode == "live":
         aggregators = LLMContextAggregatorPair(context, realtime_service_mode=True)
-        processors = [transport.input(), heard, aggregators.user(), _live(session)]
+        live = _live(session)
+        if usage:
+            _collect_usage(live, usage["voice.live"])
+        processors = [transport.input(), heard, aggregators.user(), live]
     else:
         stt, vad, reply, tts = _step(session)
+        if usage:
+            _collect_usage(stt, usage["voice.stt"])
+            _collect_usage(tts, usage["voice.tts"])
         aggregators = LLMContextAggregatorPair(
             context,
             user_params=LLMUserAggregatorParams(
@@ -281,7 +314,11 @@ async def _run_call(session: VoiceSession) -> CallRecord:
     pipeline = Pipeline([*processors, transport.output(), aggregators.assistant()])
     worker = PipelineWorker(
         pipeline,
-        params=PipelineParams(audio_in_sample_rate=16000, audio_out_sample_rate=24000),
+        params=PipelineParams(
+            audio_in_sample_rate=16000,
+            audio_out_sample_rate=24000,
+            enable_usage_metrics=bool(usage),
+        ),
         enable_tracing=False,
     )
     disconnected = False

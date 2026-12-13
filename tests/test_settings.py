@@ -1,6 +1,5 @@
 """An installation comes from one settings file and refuses unsafe settings."""
 
-import re
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -8,11 +7,13 @@ from tempfile import TemporaryDirectory
 from pydantic import BaseModel, SecretStr
 
 from aifw.core.settings import load_installation
+from aifw.core.usage import Price
+from aifw.documents.readers import DatalabReader
+from aifw.policy import DataRule, Denied, Route, admit
 from examples.replay import recorded
 
 BASE = """
 product = "synthetic-bank"
-month_limit_paise = 500
 
 [rules.bank_statement]
 services = ["gemini"]
@@ -127,16 +128,20 @@ class RecordingSink:
 
 
 class InstallationSettingsTest(unittest.TestCase):
-    def load(self, tables: str = "", *, top: str = "", secrets=KEYS, **options):
+    def load(
+        self, tables: str = "", *, top: str = "", base=BASE, secrets=KEYS, **options
+    ):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "installation.toml"
-            path.write_text(top + BASE + tables, encoding="utf-8")
+            path.write_text(top + base + tables, encoding="utf-8")
             return load_installation(path, secrets=secrets, **options)
 
     def test_prices_and_limit_reach_the_metered_model_call(self):
         sink = RecordingSink()
         replay = {"reader": recorded(Total, {"total": "840"})}
-        installation = self.load(secrets={}, sink=sink, replay=replay)
+        installation = self.load(
+            top="month_limit_paise = 500\n", secrets={}, sink=sink, replay=replay
+        )
         answer = installation.models.structured(
             "documents.extract", "bank_statement", Total
         ).invoke("made-up statement")
@@ -144,9 +149,105 @@ class InstallationSettingsTest(unittest.TestCase):
         self.assertEqual(sink.reserved, [("synthetic-bank", 7, 500)])
         self.assertIsNone(self.load().meter)
 
+    def test_cap_requires_a_sink_even_at_zero(self):
+        for limit in (0, 500):
+            with self.subTest(limit=limit), self.assertRaises(ValueError):
+                self.load(top=f"month_limit_paise = {limit}\n")
+
+    def test_reader_rejects_foreign_policy_or_meter(self):
+        owner = self.load(top='reader = "datalab"\n', sink=RecordingSink())
+        other = self.load(sink=RecordingSink())
+        for policy, meter in (
+            (other.policy, owner.meter),
+            (owner.policy, None),
+            (owner.policy, other.meter),
+        ):
+            with self.subTest(), self.assertRaises(ValueError):
+                owner.reader({"datalab": DatalabReader(policy, meter=meter)})
+        reader = DatalabReader(owner.policy, meter=owner.meter)
+        self.assertIs(owner.reader({"datalab": reader}), reader)
+
+    def test_price_snapshot_is_shared_and_read_only(self):
+        owner = self.load(sink=RecordingSink())
+        self.assertIs(owner.meter.prices, owner.settings.prices)
+        with self.assertRaises(TypeError):
+            owner.settings.prices["gemini"] = Price(0, 0, 0)
+        self.assertEqual(owner.meter.prices["gemini"].upper_paise, 7)
+
+    def test_endpoint_cannot_supply_credentials(self):
+        for endpoint in (
+            "https://user:made-up@host.invalid",
+            "https://host.invalid/v1?key=made-up",
+            "wss://host.invalid/#made-up",
+            "relative",
+        ):
+            with self.subTest(endpoint=endpoint), self.assertRaises(ValueError):
+                self.load(
+                    base=BASE.replace(
+                        "https://synthetic-gemini.invalid/v1beta", endpoint
+                    )
+                )
+
+    def test_strict_countries_and_retention(self):
+        for old, bad in (
+            ('["IN"]', '["I1"]'),
+            ('["IN"]', '["ÅB"]'),
+            ("keeps_data_days = 0", "keeps_data_days = true"),
+            ("max_keep_days = 0", "max_keep_days = false"),
+            ("max_keep_days = 0", 'max_keep_days = "1"'),
+        ):
+            with self.subTest(value=bad), self.assertRaises(ValueError):
+                self.load(base=BASE.replace(old, bad))
+        self.load(base=BASE.replace('["IN"]', '["local", "global", "US"]'))
+        route = Route(
+            service="s",
+            endpoint="https://host.invalid",
+            countries={"I1"},
+            keeps_data_days=0,
+        )
+        rule = DataRule(services={"s"}, countries={"I1"}, max_keep_days=0)
+        self.assertEqual(
+            admit(route, "test", {"test": rule}), Denied("s", "unknown_country")
+        )
+
+    def test_voice_needs_routes_and_step_reply(self):
+        for voice in (
+            'live_service = "realtiem"',
+            'mode = "step"',
+            'mode = "step"\nstt_service = "gemini"\ntts_service = "gemini"',
+        ):
+            with self.subTest(voice=voice), self.assertRaises(ValueError):
+                self.load("[voice]\n" + voice)
+
+    def test_secret_names_are_identifiers_and_load_errors_have_no_input(self):
+        for name, secrets in (
+            (LEAKED, {LEAKED: SecretStr("fake")}),
+            ("SYNTHETIC_SECRET", {}),
+        ):
+            with self.subTest():
+                with self.assertRaises(ValueError) as refused:
+                    self.load(
+                        base=BASE.replace("GEMINI_API_KEY", name), secrets=secrets
+                    )
+                self.assertNotIn(name, str(refused.exception))
+        with self.assertRaises(ValueError):
+            self.load(
+                '[voice]\nlive_service="gemini"\nrealtime_key_name="bad-name"',
+                secrets={**KEYS, "bad-name": SecretStr("fake")},
+            )
+
     def test_voice_settings_resolve_their_named_secret(self):
         voice = self.load(
-            '[voice]\nmode = "step"\nsarvam_key_name = "SARVAM_API_KEY"\n',
+            """
+[voice]
+mode = "step"
+stt_service = "gemini"
+tts_service = "gemini"
+sarvam_key_name = "SARVAM_API_KEY"
+
+[purposes."voice.reply"]
+primary = "reader"
+""",
             secrets={**KEYS, "SARVAM_API_KEY": SecretStr("made-up-sarvam-key")},
         ).voice
         self.assertEqual(voice.mode, "step")
@@ -165,27 +266,29 @@ class InstallationSettingsTest(unittest.TestCase):
         for item, tables in LITERAL_SECRETS.items():
             with self.subTest(item), self.assertRaises(ValueError) as refused:
                 self.load(tables)
-            self.assertIn(item, str(refused.exception))
-            self.assertNotIn(LEAKED, str(refused.exception))
+            error = refused.exception
+            self.assertNotIn(LEAKED, repr(error))
+            self.assertFalse(hasattr(error, "errors"))
+            self.assertFalse(hasattr(error, "json"))
+            self.assertIsNone(error.__context__)
+            self.assertIsNone(error.__cause__)
 
     def test_missing_named_secret_is_refused_unless_replayed(self):
-        with self.assertRaisesRegex(
-            ValueError, "Model 'reader' names secret 'GEMINI_API_KEY'"
-        ):
+        with self.assertRaises(ValueError):
             self.load(secrets={})
-        with self.assertRaisesRegex(
-            ValueError, "Voice names secret 'REALTIME_API_KEY'"
-        ):
-            self.load('[voice]\nrealtime_key_name = "REALTIME_API_KEY"\n')
+        with self.assertRaises(ValueError):
+            self.load(
+                '[voice]\nlive_service="gemini"\nrealtime_key_name = "REALTIME_API_KEY"\n'
+            )
         replayed = self.load(secrets={}, replay={"reader": recorded(Total, {})})
         self.assertIsNone(replayed.models.models["reader"].api_key)
-        with self.assertRaisesRegex(ValueError, "Replay names unknown models"):
+        with self.assertRaises(ValueError):
             self.load(replay={"missing": recorded(Total, {})})
 
     def test_unsafe_or_inconsistent_settings_are_refused(self):
         for item, tables in REFUSED.items():
             with (
                 self.subTest(item),
-                self.assertRaisesRegex(ValueError, re.escape(item)),
+                self.assertRaises(ValueError),
             ):
                 self.load(tables)

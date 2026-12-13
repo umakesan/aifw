@@ -1,20 +1,26 @@
+import asyncio
+import json
 import os
 import subprocess
 import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
-from pydantic import BaseModel
+import httpx
+from pydantic import BaseModel, SecretStr
 
+from aifw.core.models import ModelRoute, ModelRouter, Selection
 from aifw.core.settings import Installation, load_installation
-from aifw.core.usage import LimitReached, Price, Usage, UsageMeter
-from examples.replay import RecordedChat, recorded
+from aifw.core.usage import LimitReached, Price, Usage, UsageMeter, reconcile
+from aifw.documents.readers import DatalabReader, ReaderError
+from examples.replay import RecordedChat, recorded, replay_installation
 from examples.retailsync_invoice import invoice_pdf, invoice_reader
 
 DSN = os.environ.get("AIFW_TEST_PG_DSN")
@@ -50,8 +56,8 @@ primary = "reader"
 attempts = 3
 
 [prices.replay]
-input_paise_per_thousand = 1000
-output_paise_per_thousand = 1000
+input_paise_per_thousand = 0
+output_paise_per_thousand = 0
 upper_paise = 60
 
 [prices.datalab]
@@ -68,6 +74,105 @@ class Total(BaseModel):
 class TimesOut(RecordedChat):
     def _generate(self, *args, **kwargs):
         raise TimeoutError("made-up provider timeout")
+
+
+class MeterTest(unittest.TestCase):
+    def test_unbounded_model_input_is_refused_before_dispatch(self):
+        sink = Mock()
+        build = Mock(side_effect=AssertionError("Unbounded request dispatched"))
+        meter = UsageMeter("example", sink, 100, {"replay": Price(1000, 1000, 60)})
+        router = ModelRouter(
+            replay_installation().policy,
+            {"reader": ModelRoute("replay", "replay", "fixture")},
+            {"test": Selection("reader")},
+            {"reader": build},
+            meter,
+        )
+        structured = router.structured("test", "invoice", Total)
+        chat = router.chat_model("test", "invoice")
+        with self.assertRaises(LimitReached):
+            structured.invoke("made-up")
+        with self.assertRaises(LimitReached):
+            asyncio.run(structured.ainvoke("made-up"))
+        with self.assertRaises(LimitReached):
+            list(chat.stream("made-up"))
+        with self.assertRaises(LimitReached):
+            asyncio.run(chat.ainvoke("made-up"))
+        sink.reserve.assert_not_called()
+        self.assertEqual(sink.finish.call_count, 4)
+        build.assert_not_called()
+
+    def test_provider_receives_affordable_output_limit(self):
+        sink = Mock()
+        meter = UsageMeter("example", sink, 100, {"replay": Price(0, 3000, 50)})
+        model = ModelRoute(
+            "cloudflare",
+            "replay",
+            "@cf/synthetic",
+            api_key=SecretStr("made-up"),
+            account_id="synthetic",
+        )
+        router = ModelRouter(
+            replay_installation().policy,
+            {"reader": model},
+            {"test": Selection("reader")},
+            meter=meter,
+        )
+        requests = []
+
+        def stream(request):
+            requests.append(json.loads(request.content))
+            return httpx.Response(200, text='data: {"response":"ok"}\n\ndata: [DONE]\n')
+
+        with patch("httpx.HTTPTransport", return_value=httpx.MockTransport(stream)):
+            chunks = list(router.chat_model("test", "invoice").stream("made-up"))
+        self.assertEqual("".join(chunk.content for chunk in chunks), "ok")
+        self.assertEqual([request["max_tokens"] for request in requests], [16])
+        self.assertEqual(sink.reserve.call_args.args[-2:], (50, 100))
+
+    def test_invalid_counts_and_charges_are_unknown(self):
+        sink = Mock()
+        meter = UsageMeter("example", sink, prices={"model": Price(1000, 1000, 50)})
+        for invalid in (-10, True, 0.5, None):
+            with self.subTest(counter=invalid):
+                with meter.measure("test", "model") as handler:
+                    handler.usage_metadata["bad"] = {
+                        "input_tokens": invalid,
+                        "output_tokens": 11,
+                        "total_tokens": 1,
+                    }
+                usage = sink.finish.call_args.args[-1]
+                self.assertEqual((usage.input_tokens, usage.cost_paise), (None, None))
+                self.assertEqual(reconcile(usage, 50), (50, "bound"))
+        direct = Usage("example", "test", "model", datetime.now(UTC), 1, 1, -10, "ok")
+        self.assertEqual(reconcile(direct, 50), (50, "bound"))
+
+    def test_adapter_limits_must_fit_the_reservation(self):
+        sink = Mock()
+        meter = UsageMeter("example", sink, 100, {"model": Price(1000, 2000, 50)})
+        with (
+            self.assertRaises(LimitReached),
+            meter.measure("test", "model", max_input_tokens=31, max_output_tokens=10),
+        ):
+            self.fail("Admission exceeded the reservation")
+        sink.reserve.assert_not_called()
+        with meter.measure(
+            "test", "model", max_input_tokens=30, max_output_tokens=10
+        ) as handler:
+            handler.add_tokens(20, 5)
+        self.assertEqual(sink.finish.call_args.args[-1].cost_paise, 30)
+
+    def test_zero_bound_is_refused_for_positive_rates(self):
+        for price in (Price(1000, 0, 0), Price(0, 10, 0)):
+            with self.subTest(price=price):
+                sink = Mock()
+                meter = UsageMeter("example", sink, 100, {"paid": price})
+                with self.assertRaises(LimitReached), meter.measure("test", "paid"):
+                    self.fail("Zero reservation admitted variable costs")
+                sink.reserve.assert_not_called()
+                self.assertEqual(
+                    sink.finish.call_args.args[-1].outcome, "limit_reached"
+                )
 
 
 @unittest.skipUnless(
@@ -108,6 +213,152 @@ class SpendTest(unittest.TestCase):
                 "SELECT * FROM aifw_usage_calls WHERE product = %s", (self.product,)
             ).fetchall()
 
+    def test_unbounded_concurrent_calls_never_dispatch(self):
+        meter = UsageMeter(self.product, self.sink, 100, {"paid": Price(1000, 0, 50)})
+        ready = Barrier(2)
+        sent = []
+
+        def attempt():
+            try:
+                with meter.measure("test", "paid") as handler:
+                    sent.append(True)
+                    ready.wait(timeout=5)
+                    handler.usage_metadata["test"] = {
+                        "input_tokens": 60,
+                        "output_tokens": 0,
+                        "total_tokens": 60,
+                    }
+            except LimitReached:
+                ready.wait(timeout=5)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(attempt) for _ in range(2)]
+            for future in futures:
+                future.result()
+        self.assertEqual((len(sent), self.month()), (0, (0, 0)))
+        self.assertEqual(
+            [call["outcome"] for call in self.calls()], ["limit_reached"] * 2
+        )
+
+    def test_known_overage_is_booked_in_full(self):
+        now = datetime.now(UTC)
+        month = now.strftime("%Y-%m")
+        key = uuid4().hex
+        self.assertTrue(self.sink.reserve(key, self.product, month, 50, 100))
+        self.sink.finish(
+            key, month, Usage(self.product, "test", "paid", now, 60, 0, 60, "ok")
+        )
+        self.assertEqual(self.month(), (60, 0))
+
+    def test_recovery_books_only_abandoned_reservations_once(self):
+        month = datetime.now(UTC).strftime("%Y-%m")
+        key = uuid4().hex
+        self.assertTrue(self.sink.reserve(key, self.product, month, 60, 100))
+        (row,) = self.calls()
+        at = row.get("reserved_at")
+        self.assertIsInstance(at, datetime)
+        self.assertEqual(self.sink.recover(self.product, month, before=at), 0)
+        self.assertTrue(self.sink.reserve(uuid4().hex, self.product, month, 20, 100))
+        cutoff = at + timedelta(microseconds=1)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            workers = [
+                pool.submit(self.sink.recover, self.product, month, before=cutoff)
+                for _ in range(2)
+            ]
+            self.assertCountEqual([f.result() for f in workers], [0, 1])
+        self.assertEqual(self.month(), (60, 20))
+        self.assertFalse(self.sink.reserve(uuid4().hex, self.product, month, 21, 100))
+        self.sink.finish(
+            key,
+            month,
+            Usage(self.product, "test", "paid", at, None, None, None, "failed"),
+        )
+        self.assertEqual(self.month(), (60, 20))
+        recovered = next(r for r in self.calls() if r["key"] == key)
+        self.assertEqual(
+            (recovered["outcome"], recovered["charge_basis"]), ("abandoned", "bound")
+        )
+
+    def test_finish_racing_recovery_books_a_larger_cost_once(self):
+        now = datetime.now(UTC)
+        month = now.strftime("%Y-%m")
+        key = uuid4().hex
+        self.assertTrue(self.sink.reserve(key, self.product, month, 60, 100))
+        cutoff = self.calls()[0]["reserved_at"] + timedelta(microseconds=1)
+        done = Usage(self.product, "test", "paid", now, 75, 0, 75, "ok")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            recovery = pool.submit(
+                self.sink.recover, self.product, month, before=cutoff
+            )
+            finish = pool.submit(self.sink.finish, key, month, done)
+            finish.result()
+            recovery.result()
+        self.sink.finish(key, month, done)
+        self.assertEqual(self.month(), (75, 0))
+
+    def test_postgres_guards_counters_and_charges(self):
+        from psycopg import connect, errors
+
+        month = datetime.now(UTC).strftime("%Y-%m")
+        key = uuid4().hex
+        self.assertTrue(self.sink.reserve(key, self.product, month, 60, 100))
+        usage = Usage(self.product, "test", "paid", datetime.now(UTC), -1, 3, 2, "ok")
+        self.sink.finish(key, month, usage)
+        self.assertEqual(self.month(), (60, 0))
+        self.assertIsNone(self.calls()[0]["cost_paise"])
+        with connect(DSN) as db:
+            with self.assertRaises(errors.CheckViolation), db.transaction():
+                db.execute(
+                    "UPDATE aifw_usage_calls SET cost_paise = -1 WHERE key = %s", (key,)
+                )
+            with self.assertRaises(errors.CheckViolation), db.transaction():
+                db.execute(
+                    "UPDATE aifw_usage_month SET spend_paise = -1 WHERE product = %s",
+                    (self.product,),
+                )
+
+    def test_limit_reached_settles_an_open_key(self):
+        now = datetime.now(UTC)
+        month = now.strftime("%Y-%m")
+        key = uuid4().hex
+        self.assertTrue(self.sink.reserve(key, self.product, month, 60, 100))
+        denied = Usage(
+            self.product, "test", "paid", now, None, None, None, "limit_reached"
+        )
+        self.sink.finish(key, month, denied)
+        self.sink.finish(key, month, denied)
+        self.assertEqual(self.month(), (0, 0))
+        (row,) = self.calls()
+        self.assertEqual(
+            (row["outcome"], row["charge_basis"]), ("limit_reached", "none")
+        )
+
+    def test_datalab_validation_precedes_success(self):
+        complete = {"json": {"children": []}}
+        for response in (
+            {"json": None},
+            {"success": False, **complete},
+            {"status": "failed", **complete},
+            {"success": False, "json": None},
+        ):
+            with self.subTest(response=response):
+                self.product = "synthetic-" + uuid4().hex
+                owner = self.installation()
+                reader = DatalabReader(
+                    owner.policy,
+                    meter=owner.meter,
+                    transport=httpx.MockTransport(
+                        lambda request, body=response: httpx.Response(200, json=body)
+                    ),
+                )
+                with self.assertRaises(ReaderError):
+                    reader.read(invoice_pdf())
+                self.assertEqual(self.month(), (0, 0))
+                (row,) = self.calls()
+                self.assertEqual(
+                    (row["outcome"], row["charge_basis"]), ("failed", "none")
+                )
+
     def test_price_reservations_are_atomic_per_product(self):
         test_price = Price(
             input_paise_per_thousand=100_000,
@@ -122,7 +373,9 @@ class SpendTest(unittest.TestCase):
         def recorded_call():
             ready.wait()
             try:
-                with meter.measure("vision", "synthetic-price") as handler:
+                with meter.measure(
+                    "vision", "synthetic-price", max_input_tokens=1
+                ) as handler:
                     handler.usage_metadata["modeled"] = {
                         "input_tokens": 1,
                         "output_tokens": 0,
@@ -139,10 +392,10 @@ class SpendTest(unittest.TestCase):
             )
         with (
             self.assertRaises(LimitReached),
-            meter.measure("vision", "synthetic-price"),
+            meter.measure("vision", "synthetic-price", max_input_tokens=1),
         ):
             self.fail("A call was admitted after the cap")
-        with second.measure("vision", "synthetic-price") as handler:
+        with second.measure("vision", "synthetic-price", max_input_tokens=1) as handler:
             handler.usage_metadata["modeled"] = {
                 "input_tokens": 1,
                 "output_tokens": 0,
