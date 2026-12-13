@@ -72,6 +72,8 @@ class VoiceSession(Generic[F]):
     ):
         if settings.mode not in {"live", "step"} or settings.max_call_seconds <= 0:
             raise ValueError("Invalid Voice mode or call limit")
+        if models.policy is not policy:
+            raise ValueError("Voice replies must use the session's installation policy")
         self.line = line
         self.plan = plan
         self.policy = policy

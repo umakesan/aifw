@@ -270,6 +270,35 @@ def _collect_usage(service: FrameProcessor, report: CallUsage) -> None:
                 report.add_characters(metric.value)
 
 
+async def drive_call(worker: PipelineWorker, seconds: float) -> bool:
+    """Run the call's worker; True when the deadline or a fatal error ended it.
+
+    Pipecat's runner absorbs the cancellation that the deadline sends and
+    reports fatal errors through an event, so neither surfaces as an error
+    here. Cancellation by the caller still propagates.
+    """
+    fatal = False
+
+    @worker.event_handler("on_pipeline_error")
+    async def on_error(worker, frame):
+        nonlocal fatal
+        fatal = fatal or bool(getattr(frame, "fatal", False))
+
+    deadline = asyncio.timeout(seconds)
+    try:
+        async with deadline:
+            runner = WorkerRunner(handle_sigint=False)
+            await runner.add_workers(worker)
+            await runner.run()
+    except (TimeoutError, ConnectionError):
+        await worker.cancel(reason="voice_session_ended")
+        return True
+    task = asyncio.current_task()
+    if task is not None and task.cancelling() and not deadline.expired():
+        raise asyncio.CancelledError
+    return deadline.expired() or fatal
+
+
 async def run_call(session: VoiceSession, usage: Mapping[str, CallUsage]) -> CallRecord:
     with _QUIET.during_call():
         return await _run_call(session, usage)
@@ -359,15 +388,7 @@ async def _run_call(
         disconnected = True
         await worker.queue_frame(EndFrame())
 
-    failed = False
-    try:
-        async with asyncio.timeout(session.settings.max_call_seconds):
-            runner = WorkerRunner(handle_sigint=False)
-            await runner.add_workers(worker)
-            await runner.run()
-    except (TimeoutError, ConnectionError):
-        failed = True
-        await worker.cancel(reason="voice_session_ended")
+    failed = await drive_call(worker, session.settings.max_call_seconds)
     return CallRecord(
         session_id=line.session_id,
         mode=session.settings.mode,

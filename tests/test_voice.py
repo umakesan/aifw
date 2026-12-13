@@ -133,6 +133,13 @@ def pipeline(run_call):
 
 
 class VoiceAccountingTest(unittest.IsolatedAsyncioTestCase):
+    async def test_session_policy_must_be_the_router_policy(self):
+        policy = live_policy("IN")
+        line = PhoneLine(object(), "synthetic-session", "synthetic-stream", PHONE)
+        router = ModelRouter(live_policy("IN"), {}, {})
+        with self.assertRaises(ValueError):
+            VoiceSession(line, plan(), policy, router)
+
     async def test_returned_failure_settles_as_failed(self):
         sink = RecordingSink()
         partial = CallRecord(session_id="synthetic", mode="live", ended="failed")
@@ -277,6 +284,26 @@ class VoiceContractTest(unittest.TestCase):
         (turn,) = clock.turns()
         self.assertEqual((turn.start_ms, turn.end_ms), (1000, 2000))
 
+    def test_quiet_gaps_in_outgoing_audio_stay_on_the_timeline(self):
+        now = [0.0]
+        clock = TurnClock(now=lambda: now[0])
+        clock.hear(16000, 16000)
+        now[0] = 1.5
+        clock.played(12000, 24000)
+        # No caller audio arrives while the reply pauses, then resumes.
+        now[0] = 3.0
+        clock.played(12000, 24000)
+        clock.said("assistant", "made-up reply")
+        clock.stopped("assistant")
+        now[0] = 4.0
+        clock.played(12000, 24000)
+        clock.said("assistant", "made-up second reply")
+        clock.stopped("assistant")
+        self.assertEqual(
+            [(turn.start_ms, turn.end_ms) for turn in clock.turns()],
+            [(1000, 3000), (3500, 4000)],
+        )
+
     def test_delayed_realtime_items_keep_provider_offsets_and_transcript(self):
         clock = FixtureCallAudio(16000).clock
         clock.hear(16000, 16000)
@@ -293,7 +320,8 @@ class VoiceContractTest(unittest.TestCase):
 
     def test_default_live_policy_denies_before_loading_media_runtime(self):
         line = PhoneLine(object(), "synthetic-session", "synthetic-stream", PHONE)
-        session = VoiceSession(line, plan(), live_policy("US"), note_models())
+        policy = live_policy("US")
+        session = VoiceSession(line, plan(), policy, ModelRouter(policy, {}, {}))
         with self.assertRaises(PolicyDenied) as denial:
             asyncio.run(session.run())
         self.assertEqual(denial.exception.denial.reason, "country_denied")

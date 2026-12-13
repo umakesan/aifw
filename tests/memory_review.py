@@ -41,6 +41,7 @@ class MemoryReviewStore:
         self.lock = threading.Lock()
         self.drafts: dict[str, _Saved] = {}
         self.decisions: dict[DecisionId, tuple[str, Decision]] = {}
+        self.actors: dict[DecisionId, str] = {}
         self.outbox: dict[DecisionId, bool] = {}
         self.finalized: set[SaveOnceKey] = set()
         self.claimed: set[DecisionId] = set()
@@ -60,6 +61,7 @@ class MemoryReviewStore:
             if draft.mark.status == "approved_automatically":
                 key = DecisionId(f"{item.review_id}:{revision}")
                 self.decisions.setdefault(key, (job_id, "approve"))
+                self.actors.setdefault(key, "system")
                 self.outbox.setdefault(key, False)
         return revision
 
@@ -89,6 +91,7 @@ class MemoryReviewStore:
             if saved.status != "needs_check":
                 raise ValueError("Draft is not waiting for review")
             self.decisions[key] = (saved.item.job_id, decision)
+            self.actors[key] = by
             self.outbox[key] = False
             saved.status = decision
         return key

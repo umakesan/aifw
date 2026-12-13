@@ -1,6 +1,8 @@
 """Place call turns on the call's audio timeline."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from time import monotonic
 
 from aifw.voice import Speaker, Turn
 
@@ -25,10 +27,15 @@ class TurnClock:
     """Measure call time as the amount of caller audio received so far.
 
     Voice activity marks arrive `confirm_secs` after the speech edge they
-    confirm, so the caller's turn edges move back by that much.
+    confirm, so the caller's turn edges move back by that much. Outgoing
+    audio is placed where it was sent, on a clock that starts with the first
+    caller audio, so a quiet pause in a reply stays on the timeline even
+    when no caller audio arrives during it.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, now: Callable[[], float] = monotonic) -> None:
+        self._now = now
+        self._first_heard: float | None = None
         self.heard_ms = 0.0
         self._spans: list[_Span] = []
         self._onset_ms: float | None = None
@@ -37,14 +44,30 @@ class TurnClock:
         self._realtime: dict[str, _RealtimeItem] = {}
 
     def hear(self, num_frames: int, sample_rate: int) -> None:
+        if self._first_heard is None:
+            self._first_heard = self._now()
         self.heard_ms += num_frames * 1000 / sample_rate
 
+    def _sent_ms(self) -> float:
+        """Call time now, on the clock that starts with the first caller audio."""
+        if self._first_heard is None:
+            return 0.0
+        return (self._now() - self._first_heard) * 1000
+
     def played(self, num_frames: int, sample_rate: int) -> None:
-        self.started("assistant")
+        duration = num_frames * 1000 / sample_rate
+        sent_from = self._sent_ms() - duration
         span = self._open("assistant")
-        assert span is not None
-        start = span.start_ms if span.audio_end_ms is None else span.audio_end_ms
-        span.audio_end_ms = start + num_frames * 1000 / sample_rate
+        if span is None:
+            start = max(self.heard_ms, self._playback_end_ms, sent_from)
+            span = _Span("assistant", start)
+            self._spans.append(span)
+        start = (
+            span.start_ms
+            if span.audio_end_ms is None
+            else max(span.audio_end_ms, sent_from)
+        )
+        span.audio_end_ms = start + duration
         self._playback_end_ms = span.audio_end_ms
 
     def live_started(self, item_id: str, offset_ms: int) -> None:

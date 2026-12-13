@@ -217,6 +217,18 @@ class RemoteEmbeddingsTest(unittest.TestCase):
 
 
 class SupportCheckTest(unittest.TestCase):
+    def test_built_in_support_check_uses_the_answer_installation(self):
+        router = replay_router({})
+        other = replay_router({})
+        index = Mock(model=IndexModel("fixture", "1"))
+        for support in (
+            ModelSupportCheck(other),
+            ModelSupportCheck(router, data_class="medical_record"),
+        ):
+            with self.subTest(), self.assertRaises(ValueError):
+                Knowledge(index, index.model, router, support=support)
+        Knowledge(index, index.model, router, support=ModelSupportCheck(router))
+
     def test_malformed_support_verdict_refuses_without_leaking_model_text(self):
         router = replay_router(
             {

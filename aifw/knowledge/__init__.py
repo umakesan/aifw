@@ -142,6 +142,14 @@ class Knowledge:
             raise ValueError("Invalid Knowledge threshold or result limit")
         if isinstance(index, PostgresIndex):
             index.check_router(router)
+        if isinstance(support, ModelSupportCheck) and (
+            support.router.policy is not router.policy
+            or support.router.meter is not router.meter
+            or support.data_class != data_class
+        ):
+            raise ValueError(
+                "The support check must use the installation policy, meter and class"
+            )
         self.index = index
         self.model = model
         self.router = router

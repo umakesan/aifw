@@ -411,6 +411,27 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
             ["made-up line after the calls"],
         )
 
+    async def test_deadline_and_fatal_error_end_the_call_as_failed(self):
+        from pipecat.frames.frames import EndFrame, StartFrame
+        from pipecat.pipeline.pipeline import Pipeline
+        from pipecat.pipeline.worker import PipelineWorker
+        from pipecat.processors.frame_processor import FrameProcessor
+
+        from aifw.voice.pipecat_pipeline import drive_call
+
+        class FailsOnStart(FrameProcessor):
+            async def process_frame(self, frame, direction):
+                await super().process_frame(frame, direction)
+                await self.push_frame(frame, direction)
+                if isinstance(frame, StartFrame):
+                    await self.push_error("synthetic failure", fatal=True)
+
+        self.assertTrue(await drive_call(PipelineWorker(Pipeline([])), 0.3))
+        self.assertTrue(await drive_call(PipelineWorker(Pipeline([FailsOnStart()])), 5))
+        ending = PipelineWorker(Pipeline([]))
+        await ending.queue_frame(EndFrame())
+        self.assertFalse(await drive_call(ending, 5))
+
     async def test_realtime_turn_and_interruption(self):
         await self._run("live")
 

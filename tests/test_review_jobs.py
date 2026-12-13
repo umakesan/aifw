@@ -188,6 +188,7 @@ class ReviewJobsTest(unittest.TestCase):
         self.assertEqual(
             [review.job_id for review in store.open_reviews()], ["checked"]
         )
+        self.assertEqual(list(store.actors.values()), ["system"])
         dispatch()
         save("clean", "flagged_only", InMemorySaver())
         self.assertEqual(store.pending_decisions(STATEMENTS), [])
@@ -199,6 +200,7 @@ class ReviewJobsTest(unittest.TestCase):
         decision = store.record_decision(
             checked.review_id, checked.revision, "approve", "synthetic-reviewer-1"
         )
+        self.assertEqual(store.actors[decision], "synthetic-reviewer-1")
         dispatch()
         self.assertEqual(store.ledger[1:], [(decision, "approve", STATEMENT)])
 
