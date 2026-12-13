@@ -97,11 +97,16 @@ class _CheckedSocket:
         return await self._socket.ping(*args, **kwargs)
 
 
-async def _provider_socket(url: str, authorize, **options) -> _CheckedSocket:
+async def _provider_socket(
+    url: str, authorize, report: CallUsage | None = None, **options
+) -> _CheckedSocket:
+    """Open a checked provider socket; from then on its service may bill."""
     authorize(url)
     socket = await _NoRedirectConnection(
         url, proxy=None, open_timeout=10, close_timeout=2, ping_interval=None, **options
     )
+    if report is not None:
+        report.reply(None)
     return _CheckedSocket(socket, lambda: authorize(url))
 
 
@@ -243,7 +248,7 @@ def _complete(usage) -> bool:
     )
 
 
-def _live(session: VoiceSession, clock: TurnClock):
+def _live(session: VoiceSession, clock: TurnClock, report: CallUsage | None = None):
     from pipecat.services.openai.realtime.llm import OpenAIRealtimeLLMService
 
     endpoint, authorize = session.make_authorizer(
@@ -296,6 +301,7 @@ def _live(session: VoiceSession, clock: TurnClock):
                 self._websocket = await _provider_socket(
                     self.base_url,
                     authorize,
+                    report,
                     additional_headers=await self._auth_headers(),
                 )
                 self._receive_task = self.create_task(self._receive_task_handler())
@@ -312,7 +318,7 @@ def _live(session: VoiceSession, clock: TurnClock):
     return live
 
 
-def _step(session: VoiceSession):
+def _step(session: VoiceSession, usage: Mapping[str, CallUsage]):
     from pipecat.audio.vad.silero import SileroVADAnalyzer
     from pipecat.processors.frameworks.langchain import LangchainProcessor
     from pipecat.services.sarvam.stt import SarvamRealtimeSTTService
@@ -331,11 +337,15 @@ def _step(session: VoiceSession):
 
     class STT(SarvamRealtimeSTTService):
         async def _websocket_connect(self, uri, **kwargs):
-            return await _provider_socket(uri, check_stt, **kwargs)
+            return await _provider_socket(
+                uri, check_stt, usage.get("voice.stt"), **kwargs
+            )
 
     class TTS(SarvamTTSService):
         async def _websocket_connect(self, uri, **kwargs):
-            return await _provider_socket(uri, check_tts, **kwargs)
+            return await _provider_socket(
+                uri, check_tts, usage.get("voice.tts"), **kwargs
+            )
 
     language = Language(session.plan.language)
     stt = STT(
@@ -457,12 +467,12 @@ async def _run_call(
     live = None
     if session.settings.mode == "live":
         aggregators = LLMContextAggregatorPair(context, realtime_service_mode=True)
-        live = _live(session, clock)
+        live = _live(session, clock, usage.get("voice.live"))
         if usage:
             _collect_usage(live, usage["voice.live"])
         processors = [transport.input(), heard, aggregators.user(), live]
     else:
-        stt, vad, reply, tts = _step(session)
+        stt, vad, reply, tts = _step(session, usage)
         if usage:
             _collect_usage(stt, usage["voice.stt"])
             _collect_usage(tts, usage["voice.tts"])
@@ -513,13 +523,6 @@ async def _run_call(
         enable_tracing=False,
     )
     disconnected = False
-
-    @worker.event_handler("on_pipeline_started")
-    async def started(worker, frame):
-        # Every service has connected once the start frame reaches the end,
-        # so from here a failure may still be billed.
-        for report in usage.values():
-            report.reply(None)
 
     @transport.event_handler("on_client_disconnected")
     async def on_disconnect(transport, websocket):

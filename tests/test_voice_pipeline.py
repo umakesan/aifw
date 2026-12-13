@@ -426,7 +426,7 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
         )
         line = PhoneLine(object(), "synthetic-call", "synthetic-stream", "ws://phone")
         voice = step_voice("saaras:v3-realtime", "bulbul:v3-beta")
-        stt, _, _, tts = _step(VoiceSession(line, plan(), policy, models, voice))
+        stt, _, _, tts = _step(VoiceSession(line, plan(), policy, models, voice), {})
         self.assertEqual(
             (stt.settings.model, tts.settings.model),
             ("saaras:v3-realtime", "bulbul:v3-beta"),
@@ -709,6 +709,31 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
                 )
                 await transport.output()._write_frame(frame)
                 self.assertEqual(clock.sent.call_count, placed)
+
+    async def test_each_service_may_be_billed_once_its_own_socket_opens(self):
+        from websockets.asyncio.server import serve
+
+        from aifw.core.usage import CallUsage
+        from aifw.voice.pipecat_pipeline import _provider_socket
+
+        async def provider(ws):
+            await ws.wait_closed()
+
+        async with serve(provider, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            opened, other = CallUsage(), CallUsage()
+            socket = await _provider_socket(
+                f"ws://127.0.0.1:{port}/realtime", lambda url: None, opened
+            )
+            await socket.close()
+        self.assertTrue(opened.may_be_billed)
+        self.assertFalse(other.may_be_billed)
+        refused = CallUsage()
+        with self.assertRaises(OSError):
+            await _provider_socket(
+                f"ws://127.0.0.1:{port}/sarvam", lambda url: None, refused
+            )
+        self.assertFalse(refused.may_be_billed)
 
     async def test_realtime_turn_and_interruption(self):
         await self._run("live")
