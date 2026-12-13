@@ -633,14 +633,17 @@ class LocalPostgresTest(unittest.TestCase):
                     (ENGLISH + "\n" + appendix, ENGLISH),
                 )
             )
-        # Exactly one complete generation survives: the short guide, or both
-        # passages of the long one.
-        published = quotes()
-        self.assertTrue(
-            published == [ENGLISH]
-            or (len(published) == 2 and any("appendix" in q for q in published)),
-            published,
+        # Exactly one complete generation survives: the short guide, or every
+        # passage of the long one, as a lone publication of it gives.
+        reference = guide_knowledge("guide-" + uuid4().hex)
+        publish(reference, ENGLISH + "\n" + appendix)
+        long_guide = sorted(
+            hit.passage.quote
+            for hit in reference.index.search(
+                GUIDE_SCOPE, "x", 10, data_class="knowledge"
+            )
         )
+        self.assertIn(quotes(), ([ENGLISH], long_guide))
 
     def test_index_refuses_a_changed_embedding_revision_before_embedding(self):
         from langchain_core.embeddings import Embeddings

@@ -151,8 +151,8 @@ class VoiceAccountingTest(unittest.IsolatedAsyncioTestCase):
             self.assertIs(await live_session(sink).run(), partial)
         self.assertEqual(sink.finished, [("voice.live", "realtime", "failed")])
         self.assertIsNone(sink.rows[0].cost_paise)
-        # The call connected, so the failure may still be billed.
-        self.assertTrue(sink.rows[0].may_be_billed)
+        # The pipeline never started, so no service received anything.
+        self.assertFalse(sink.rows[0].may_be_billed)
 
     async def test_realtime_reports_accumulate_even_on_failure(self):
         sink = RecordingSink()

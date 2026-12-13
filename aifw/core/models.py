@@ -254,7 +254,10 @@ def _retry_delay(error: Exception, attempt: int) -> float | None:
     sdk = typed or type(error).__module__.partition(".")[0] in _SDK_MODULES
     if not sdk and not isinstance(error, statuses):
         return None
-    response = getattr(error, "response", None)
+    # Some wrappers keep the provider response only on the error they wrap.
+    response = getattr(error, "response", None) or getattr(
+        error.__cause__, "response", None
+    )
     status = getattr(error, "status_code", getattr(error, "code", None))
     if status is None:
         status = getattr(response, "status_code", None)

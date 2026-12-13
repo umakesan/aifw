@@ -113,8 +113,6 @@ class InstallationSettings(Contract):
                     raise ValueError("Unknown model")
         if set(self.prices).difference(self.routes):
             raise ValueError("Unknown priced service")
-        if self.reader == "datalab" and "datalab" not in self.routes:
-            raise ValueError("The Datalab reader needs its service route")
         if "voice" in self.model_fields_set:
             voice = self.voice
             required = (

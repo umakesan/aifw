@@ -239,6 +239,59 @@ class MeterTest(unittest.TestCase):
             raise RuntimeError("failed before any send")
         self.assertEqual(reconcile(sink.finish.call_args.args[-1], 50), (0, "none"))
 
+    def test_only_framework_denials_and_connect_failures_count_as_unsent(self):
+        from aifw.core.usage import CallUsage, send_recorded
+        from aifw.policy import Denied, PolicyDenied
+
+        cases = (
+            (httpx.ConnectError("made-up"), False),
+            (PolicyDenied(Denied("replay", "service_denied")), False),
+            (LimitReached("made-up"), False),
+            (PermissionError("wrapped transport refusal"), True),
+            (httpx.ReadTimeout("made-up"), True),
+        )
+        for error, billed in cases:
+            with self.subTest(error=type(error).__name__):
+                usage = CallUsage()
+
+                def send(error=error):
+                    raise error
+
+                with self.assertRaises(type(error)):
+                    send_recorded(usage, send)
+                self.assertIs(usage.may_be_billed, billed)
+
+    def test_a_total_that_disagrees_with_its_parts_is_unknown_cost(self):
+        sink = Mock()
+        meter = UsageMeter("example", sink, prices={"model": Price(1000, 1000, 50)})
+        with meter.measure("test", "model") as handler:
+            handler.usage_metadata["model"] = {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 80,
+            }
+        usage = sink.finish.call_args.args[-1]
+        self.assertIsNone(usage.cost_paise)
+        self.assertEqual(reconcile(usage, 50), (50, "bound"))
+
+    def test_retry_after_is_read_from_a_wrapped_cause(self):
+        from langchain_core.exceptions import ModelRateLimitError
+
+        from aifw.core.models import _retry_delay
+
+        def wrapped(seconds: str) -> Exception:
+            cause = httpx.HTTPStatusError(
+                "made-up",
+                request=httpx.Request("POST", "http://127.0.0.1:9/"),
+                response=httpx.Response(429, headers={"Retry-After": seconds}),
+            )
+            error = ModelRateLimitError("made-up provider error")
+            error.__cause__ = cause
+            return error
+
+        self.assertEqual(_retry_delay(wrapped("2"), 0), 2)
+        self.assertIsNone(_retry_delay(wrapped("600"), 0))
+
     def test_wrapped_transient_model_errors_are_retried(self):
         from langchain_core.exceptions import (
             ModelAuthenticationError,

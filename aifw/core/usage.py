@@ -212,6 +212,11 @@ class CallUsage(UsageMetadataCallbackHandler):
             or not _count(detail.get("input_tokens"))
             or not _count(detail.get("output_tokens"))
             or not _count(detail.get("total_tokens", 0))
+            or (
+                "total_tokens" in detail
+                and detail["total_tokens"]
+                != detail["input_tokens"] + detail["output_tokens"]
+            )
             for detail in details
         ):
             return Usage(
@@ -259,8 +264,14 @@ class CallUsage(UsageMetadataCallbackHandler):
         )
 
 
-# Errors raised before any byte reached the provider.
-_UNSENT = (httpx.ConnectError, httpx.ConnectTimeout, PermissionError)
+def _unsent(error: BaseException) -> bool:
+    """Errors that prove no byte reached the provider: a refused connection,
+    or the framework's own policy or spending refusal before the send."""
+    from aifw.policy import PolicyDenied
+
+    return isinstance(
+        error, (httpx.ConnectError, httpx.ConnectTimeout, PolicyDenied, LimitReached)
+    )
 
 
 def send_recorded(
@@ -271,10 +282,9 @@ def send_recorded(
         return send()
     try:
         response = send()
-    except _UNSENT:
-        raise
-    except BaseException:
-        usage.reply(None)
+    except BaseException as error:
+        if not _unsent(error):
+            usage.reply(None)
         raise
     usage.reply(response.status_code)
     return response
@@ -287,10 +297,9 @@ async def asend_recorded(
         return await send()
     try:
         response = await send()
-    except _UNSENT:
-        raise
-    except BaseException:
-        usage.reply(None)
+    except BaseException as error:
+        if not _unsent(error):
+            usage.reply(None)
         raise
     usage.reply(response.status_code)
     return response

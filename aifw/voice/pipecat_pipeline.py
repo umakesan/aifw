@@ -382,6 +382,13 @@ async def _run_call(
     )
     disconnected = False
 
+    @worker.event_handler("on_pipeline_started")
+    async def started(worker, frame):
+        # Every service has connected once the start frame reaches the end,
+        # so from here a failure may still be billed.
+        for report in usage.values():
+            report.reply(None)
+
     @transport.event_handler("on_client_disconnected")
     async def on_disconnect(transport, websocket):
         nonlocal disconnected

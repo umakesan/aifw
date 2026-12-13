@@ -162,9 +162,13 @@ class InstallationSettingsTest(unittest.TestCase):
                 self.load(top=f"month_limit_paise = {limit}\n")
 
     def test_selected_datalab_reader_needs_its_route(self):
+        unrouted = self.load(top='reader = "datalab"\n')
         with self.assertRaises(ValueError):
-            self.load(top='reader = "datalab"\n')
-        self.load(DATALAB_ROUTE, top='reader = "datalab"\n')
+            unrouted.reader({"datalab": DatalabReader(unrouted.policy)})
+        alias = DATALAB_ROUTE.replace("datalab", "invoice-ocr")
+        owner = self.load(alias, top='reader = "datalab"\n')
+        reader = DatalabReader(owner.policy, service="invoice-ocr")
+        self.assertIs(owner.reader({"datalab": reader}), reader)
 
     def test_reader_rejects_foreign_policy_or_meter(self):
         owner = self.load(
