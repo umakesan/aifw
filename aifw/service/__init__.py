@@ -13,7 +13,7 @@ from pydantic import SecretStr
 
 from aifw.core.contracts import Contract, NonEmpty, Scope
 from aifw.documents import Draft
-from aifw.policy import GuardedTransport, Policy
+from aifw.policy import Denied, GuardedTransport, Policy, PolicyDenied
 
 _CALLBACK_MAX_AGE_SECONDS = 300
 _CALLBACK_CLOCK_SKEW_SECONDS = 30
@@ -68,7 +68,10 @@ def send_job_callback(
     result: JobResult, policy: Policy, service: str, signing_key: SecretStr
 ) -> None:
     """Deliver a signed result to a preconfigured product callback route."""
-    endpoint = policy.routes[service].endpoint
+    route = policy.routes.get(service)
+    if route is None:
+        raise PolicyDenied(Denied(service, "unknown_service"))
+    endpoint = route.endpoint
     body = result.model_dump_json().encode()
     key = signing_key.get_secret_value().encode()
     if not key:

@@ -178,6 +178,108 @@ class MeterTest(unittest.TestCase):
         self.assertEqual([request["max_tokens"] for request in requests], [16])
         self.assertEqual(sink.reserve.call_args.args[-2:], (50, 100))
 
+    @unittest.skipUnless(
+        find_spec("langchain_cloudflare"), "Requires the Cloudflare extra"
+    )
+    def test_request_without_the_reserved_output_ceiling_is_never_sent(self):
+        sink = Mock()
+        meter = UsageMeter("example", sink, 100, {"replay": Price(0, 3000, 50)})
+        model = ModelRoute(
+            "cloudflare",
+            "replay",
+            "@cf/zai-org/glm-4.7-flash",
+            api_key=SecretStr("made-up"),
+            account_id="synthetic",
+        )
+        router = ModelRouter(
+            replay_installation().policy,
+            {"reader": model},
+            {"test": Selection("reader")},
+            meter=meter,
+        )
+        sent = []
+
+        def respond(request):
+            sent.append(request)
+            return httpx.Response(200, text='data: {"response":"ok"}\n\ndata: [DONE]\n')
+
+        with (
+            patch("httpx.HTTPTransport", return_value=httpx.MockTransport(respond)),
+            self.assertRaises(LimitReached),
+        ):
+            list(router.chat_model("test", "invoice").stream("made-up"))
+        self.assertEqual(sent, [])
+        usage = sink.finish.call_args.args[-1]
+        self.assertEqual(reconcile(usage, 50), (0, "none"))
+
+    def test_a_failure_after_the_send_books_the_bound(self):
+        price = Price(1000, 1000, 50)
+        cases = (
+            ("timeout after send", None, (50, "bound")),
+            ("server error", 503, (50, "bound")),
+            ("request timeout", 408, (50, "bound")),
+            ("rejected request", 400, (0, "none")),
+            ("rate limited", 429, (0, "none")),
+        )
+        for label, status, expected in cases:
+            with self.subTest(label):
+                sink = Mock()
+                meter = UsageMeter("example", sink, prices={"model": price})
+                with (
+                    self.assertRaises(RuntimeError),
+                    meter.measure("test", "model") as handler,
+                ):
+                    handler.reply(status)
+                    raise RuntimeError("made-up failure")
+                usage = sink.finish.call_args.args[-1]
+                self.assertEqual(reconcile(usage, 50), expected)
+        sink = Mock()
+        meter = UsageMeter("example", sink, prices={"model": price})
+        with self.assertRaises(RuntimeError), meter.measure("test", "model"):
+            raise RuntimeError("failed before any send")
+        self.assertEqual(reconcile(sink.finish.call_args.args[-1], 50), (0, "none"))
+
+    def test_wrapped_transient_model_errors_are_retried(self):
+        from langchain_core.exceptions import (
+            ModelAuthenticationError,
+            ModelRateLimitError,
+        )
+
+        class Fails(RecordedChat):
+            error: type[Exception] = ModelRateLimitError
+
+            def _generate(self, *args, **kwargs):
+                raise self.error("made-up provider error")
+
+        for error, built in ((ModelRateLimitError, 2), (ModelAuthenticationError, 1)):
+            with self.subTest(error=error.__name__):
+                tries: list[str] = []
+
+                def build(error=error, tries=tries):
+                    tries.append("reader")
+                    if len(tries) == 1:
+                        return Fails(messages=iter([]), error=error)
+                    return recorded(Total, {"total": "840"})()
+
+                router = ModelRouter(
+                    replay_installation().policy,
+                    {"reader": ModelRoute("replay", "replay", "fixture")},
+                    {"test": Selection("reader", attempts=2)},
+                    {"reader": build},
+                )
+                with patch("time.sleep"):
+                    if built == 2:
+                        answer = router.structured("test", "invoice", Total).invoke(
+                            "made-up"
+                        )
+                        self.assertEqual(answer, Total(total="840"))
+                    else:
+                        with self.assertRaises(error):
+                            router.structured("test", "invoice", Total).invoke(
+                                "made-up"
+                            )
+                self.assertEqual(len(tries), built)
+
     def test_invalid_counts_and_charges_are_unknown(self):
         sink = Mock()
         meter = UsageMeter("example", sink, prices={"model": Price(1000, 1000, 50)})
@@ -402,10 +504,11 @@ class SpendTest(unittest.TestCase):
                 )
                 with self.assertRaises(ReaderError):
                     reader.read(invoice_pdf())
-                self.assertEqual(self.month(), (0, 0))
+                # Datalab answered after receiving the file, so it may charge.
+                self.assertEqual(self.month(), (40, 0))
                 (row,) = self.calls()
                 self.assertEqual(
-                    (row["outcome"], row["charge_basis"]), ("failed", "none")
+                    (row["outcome"], row["charge_basis"]), ("failed", "bound")
                 )
 
     def test_price_reservations_are_atomic_per_product(self):

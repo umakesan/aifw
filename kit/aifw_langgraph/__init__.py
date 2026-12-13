@@ -118,6 +118,8 @@ def _failure(error: Exception) -> StepFailed:
     elif isinstance(error, (ConnectionError, TimeoutError, httpx.TransportError)):
         return StepFailed("transient", retryable=True)
     elif isinstance(error, ReaderError):
+        if error.transient:
+            return StepFailed("transient", retryable=True)
         kind = "reader_failed"
     else:
         kind = "failed"

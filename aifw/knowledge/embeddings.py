@@ -6,7 +6,7 @@ import httpx
 from langchain_core.embeddings import Embeddings
 
 from aifw.core.models import ModelRoute
-from aifw.core.usage import CallUsage, UsageMeter
+from aifw.core.usage import CallUsage, UsageMeter, asend_recorded, send_recorded
 from aifw.policy import (
     Denied,
     GuardedAsyncTransport,
@@ -45,27 +45,31 @@ class _BilledEmbeddingsTransport(httpx.BaseTransport, httpx.AsyncBaseTransport):
         self.service = service
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
-        assert self.sync is not None
+        sync = self.sync
+        assert sync is not None
         with self.meter.measure(
             "knowledge.embed",
             self.service,
             max_input_tokens=len(request.read()),
             max_output_tokens=0,
         ) as usage:
-            response = self.sync.handle_request(request)
+            response = send_recorded(usage, lambda: sync.handle_request(request))
             response.read()
             _record_embedding_usage(response, usage)
             return response
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        assert self.async_ is not None
+        async_ = self.async_
+        assert async_ is not None
         async with self.meter.ameasure(
             "knowledge.embed",
             self.service,
             max_input_tokens=len(await request.aread()),
             max_output_tokens=0,
         ) as usage:
-            response = await self.async_.handle_async_request(request)
+            response = await asend_recorded(
+                usage, lambda: async_.handle_async_request(request)
+            )
             await response.aread()
             _record_embedding_usage(response, usage)
             return response

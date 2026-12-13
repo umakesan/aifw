@@ -113,6 +113,8 @@ class InstallationSettings(Contract):
                     raise ValueError("Unknown model")
         if set(self.prices).difference(self.routes):
             raise ValueError("Unknown priced service")
+        if self.reader == "datalab" and "datalab" not in self.routes:
+            raise ValueError("The Datalab reader needs its service route")
         if "voice" in self.model_fields_set:
             voice = self.voice
             required = (
@@ -147,9 +149,13 @@ class Installation:
             )
         reader = readers[self.settings.reader]
         if isinstance(reader, DatalabReader) and (
-            reader.policy is not self.policy or reader.meter is not self.meter
+            reader.policy is not self.policy
+            or reader.meter is not self.meter
+            or reader.service not in self.policy.routes
         ):
-            raise ValueError("Datalab must use the installation policy and meter")
+            raise ValueError(
+                "Datalab must use the installation policy, meter and a declared route"
+            )
         return reader
 
 

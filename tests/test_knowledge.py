@@ -9,7 +9,7 @@ from pydantic import SecretStr
 
 from aifw.core.contracts import Passage, Scope
 from aifw.core.models import ModelRoute
-from aifw.core.usage import LimitReached, Price, UsageMeter
+from aifw.core.usage import LimitReached, Price, UsageMeter, reconcile
 from aifw.knowledge import (
     Claim,
     IndexModel,
@@ -122,6 +122,31 @@ class RemoteEmbeddingsTest(unittest.TestCase):
             [record.args[-1].outcome for record in sink.finish.call_args_list],
             ["ok", "limit_reached"],
         )
+
+    def test_a_malformed_embedding_reply_books_the_bound(self):
+        for status, body, expected in (
+            (200, b"not json", (300, "bound")),
+            (400, b"{}", (0, "none")),
+        ):
+            with self.subTest(status=status):
+                sink = Mock()
+                meter = UsageMeter(
+                    "fixture", sink, 300, {"cloudflare": Price(1000, 0, 300)}
+                )
+                embeddings = RemoteEmbeddings(
+                    ROUTE,
+                    cloudflare_policy("knowledge"),
+                    meter=meter,
+                    replay=httpx.MockTransport(
+                        lambda request, status=status, body=body: httpx.Response(
+                            status, content=body
+                        )
+                    ),
+                )
+                with self.assertRaises((ValueError, httpx.HTTPError)):
+                    embeddings.embed_query("made-up guide")
+                usage = sink.finish.call_args.args[-1]
+                self.assertEqual(reconcile(usage, 300), expected)
 
     def test_cloudflare_embeddings_replay_through_the_send_gate(self):
         recorded = RecordedCloudflare()

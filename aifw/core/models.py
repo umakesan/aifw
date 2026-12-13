@@ -1,6 +1,7 @@
 """Select LangChain models by purpose and authorize each provider transport."""
 
 import asyncio
+import json
 import logging
 import time
 from collections.abc import AsyncGenerator, Callable, Generator, Mapping
@@ -15,7 +16,7 @@ from typing import Any, TypedDict
 
 import httpx
 from langchain_core.callbacks import BaseCallbackHandler
-from langchain_core.exceptions import ModelRefusalError
+from langchain_core.exceptions import ModelError, ModelRefusalError
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage, convert_to_messages, messages_to_dict
 from langchain_core.prompt_values import PromptValue
@@ -26,7 +27,14 @@ from langsmith import tracing_context
 from pydantic import BaseModel, SecretStr, ValidationError
 
 from aifw.core.failures import ModelOutputInvalid
-from aifw.core.usage import LimitReached, UsageMeter, json_utf8_length
+from aifw.core.usage import (
+    CallUsage,
+    LimitReached,
+    UsageMeter,
+    asend_recorded,
+    json_utf8_length,
+    send_recorded,
+)
 from aifw.policy import (
     Denied,
     GuardedAsyncTransport,
@@ -57,32 +65,68 @@ class Selection:
             raise ValueError("Model attempts must be between 1 and 5")
 
 
+_CEILING_KEYS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
+
+
+def _output_ceiling(body: bytes) -> int | None:
+    """The output token ceiling the serialized provider request carries."""
+    try:
+        request = json.loads(body)
+    except ValueError:
+        return None
+    if not isinstance(request, dict):
+        return None
+    for key in _CEILING_KEYS:
+        if type(request.get(key)) is int:
+            return request[key]
+    generation = request.get("generationConfig")
+    if isinstance(generation, dict) and type(generation.get("maxOutputTokens")) is int:
+        return generation["maxOutputTokens"]
+    return None
+
+
 class _ModelTransport(httpx.BaseTransport, httpx.AsyncBaseTransport):
-    """Handle the Google client's shared sync and async transport option."""
+    """Check the final request against the reservation, then send and record it.
+
+    The Google client shares one option for its sync and async transport.
+    """
 
     def __init__(
         self,
         sync: GuardedTransport,
         async_: GuardedAsyncTransport,
         max_request_bytes: int | None,
+        max_output_tokens: int | None = None,
+        usage: CallUsage | None = None,
     ):
         self.sync = sync
         self.async_ = async_
         self.max_request_bytes = max_request_bytes
+        self.max_output_tokens = max_output_tokens
+        self.usage = usage
 
-    def _check_size(self, body: bytes) -> None:
+    def _check(self, body: bytes) -> None:
         if self.max_request_bytes is not None and len(body) > self.max_request_bytes:
             raise LimitReached("Serialized request exceeds the reserved input bound")
+        if self.max_output_tokens is not None:
+            ceiling = _output_ceiling(body)
+            if ceiling is None or ceiling > self.max_output_tokens:
+                raise LimitReached("Request lacks the reserved output ceiling")
+
+    def _checked(self) -> bool:
+        return self.max_request_bytes is not None or self.max_output_tokens is not None
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
-        if self.max_request_bytes is not None:
-            self._check_size(request.read())
-        return self.sync.handle_request(request)
+        if self._checked():
+            self._check(request.read())
+        return send_recorded(self.usage, lambda: self.sync.handle_request(request))
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        if self.max_request_bytes is not None:
-            self._check_size(await request.aread())
-        return await self.async_.handle_async_request(request)
+        if self._checked():
+            self._check(await request.aread())
+        return await asend_recorded(
+            self.usage, lambda: self.async_.handle_async_request(request)
+        )
 
     def close(self) -> None:
         self.sync.close()
@@ -202,18 +246,26 @@ class _RetryableCall(RuntimeError):
 
 
 def _retry_delay(error: Exception, attempt: int) -> float | None:
+    if isinstance(error, ModelError) and not error.is_retryable:
+        return None
+    # LangChain's typed provider errors say themselves whether a retry may work.
+    typed = isinstance(error, ModelError)
     statuses = (httpx.HTTPStatusError, httpx.TransportError, TimeoutError)
-    sdk = type(error).__module__.partition(".")[0] in _SDK_MODULES
+    sdk = typed or type(error).__module__.partition(".")[0] in _SDK_MODULES
     if not sdk and not isinstance(error, statuses):
         return None
     response = getattr(error, "response", None)
     status = getattr(error, "status_code", getattr(error, "code", None))
     if status is None:
         status = getattr(response, "status_code", None)
-    if status not in _RETRY_STATUS and not (
-        isinstance(error, (httpx.TransportError, TimeoutError))
-        or sdk
-        and isinstance(error.__cause__, (httpx.TransportError, TimeoutError))
+    if (
+        not typed
+        and status not in _RETRY_STATUS
+        and not (
+            isinstance(error, (httpx.TransportError, TimeoutError))
+            or sdk
+            and isinstance(error.__cause__, (httpx.TransportError, TimeoutError))
+        )
     ):
         return None
     retry_after = getattr(response, "headers", {}).get("retry-after")
@@ -576,11 +628,15 @@ class ModelRouter:
         endpoint: str,
         data_class: str,
         input_bound: int | None,
+        output_limit: int | None,
+        usage: CallUsage | None,
     ) -> tuple[httpx.Client, httpx.AsyncClient, _ModelTransport]:
         transport = _ModelTransport(
             GuardedTransport(self.policy, config.service, data_class),
             GuardedAsyncTransport(self.policy, config.service, data_class),
             input_bound,
+            output_limit,
+            usage,
         )
         options: _ClientOptions = {
             "base_url": endpoint,
@@ -650,7 +706,7 @@ class ModelRouter:
                 yield _uncached(self.replay[name]()), usage
                 return
             sync, async_, transport = self._clients(
-                config, endpoint, data_class, inputs
+                config, endpoint, data_class, inputs, limit, usage
             )
             with sync:
                 yield (
@@ -678,7 +734,7 @@ class ModelRouter:
                 yield _uncached(self.replay[name]()), usage
                 return
             sync, async_, transport = self._clients(
-                config, endpoint, data_class, inputs
+                config, endpoint, data_class, inputs, limit, usage
             )
             with sync:
                 async with async_:

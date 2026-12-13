@@ -5,7 +5,7 @@ import httpx
 
 from aifw.core.contracts import ImageRegion, PageQuote, Scope
 from aifw.documents import extract
-from aifw.documents.readers import DatalabReader
+from aifw.documents.readers import DatalabReader, ReaderError
 from aifw.policy import PolicyDenied
 from aifw.vision import ScopedAssets, inspect
 from examples.replay import replay_installation
@@ -55,6 +55,30 @@ class PrintedInvoiceTest(unittest.TestCase):
                         models,
                     )
                 self.assertEqual(sent, ["POST", "GET"])
+
+    def test_datalab_without_its_route_is_a_clear_denial(self):
+        policy = replay_installation().policy
+        reader = DatalabReader(
+            policy,
+            service="not-declared",
+            transport=httpx.MockTransport(lambda request: httpx.Response(500)),
+        )
+        with self.assertRaises(PolicyDenied) as denial:
+            reader.read(invoice_pdf())
+        self.assertEqual(denial.exception.denial.reason, "unknown_service")
+
+    def test_datalab_failures_say_whether_a_retry_may_succeed(self):
+        for status, transient in ((503, True), (429, True), (400, False)):
+            with self.subTest(status=status):
+                reader = DatalabReader(
+                    replay_installation().policy,
+                    transport=httpx.MockTransport(
+                        lambda request, status=status: httpx.Response(status)
+                    ),
+                )
+                with self.assertRaises(ReaderError) as failure:
+                    reader.read(invoice_pdf())
+                self.assertIs(failure.exception.transient, transient)
 
     def test_datalab_poll_cannot_leave_approved_endpoint(self):
         sends: list[str] = []

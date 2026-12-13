@@ -4,7 +4,7 @@ import asyncio
 import json
 import math
 import sys
-from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextlib import ExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -13,6 +13,7 @@ from types import MappingProxyType
 from typing import Literal, ParamSpec, Protocol, TypeVar
 from uuid import uuid4
 
+import httpx
 from langchain_core.callbacks import UsageMetadataCallbackHandler
 from langchain_core.messages.ai import add_usage
 from pydantic import StrictInt
@@ -38,6 +39,7 @@ class Usage:
     outcome: Literal["ok", "failed", "limit_reached"]
     audio_seconds: float | None = None
     characters: int | None = None
+    may_be_billed: bool = False
 
     def __post_init__(self) -> None:
         for name in ("input_tokens", "output_tokens", "characters", "cost_paise"):
@@ -113,10 +115,18 @@ ChargeBasis = Literal["cost", "bound", "none"]
 
 
 def reconcile(usage: Usage, reserved_paise: int) -> tuple[int, ChargeBasis]:
-    """Book a known cost, or the bound on success with no cost report."""
+    """Book a known cost, else the bound when the call may have been billed.
+
+    A call may have been billed when it succeeded, or when it failed after a
+    request reached the provider without a clear rejection. A call that never
+    left, or that the provider rejected, costs nothing.
+    """
     if usage.cost_paise is not None:
         return usage.cost_paise, "cost"
-    if usage.outcome == "ok" and reserved_paise > 0:
+    billed = usage.outcome == "ok" or (
+        usage.outcome == "failed" and usage.may_be_billed
+    )
+    if billed and reserved_paise > 0:
         return reserved_paise, "bound"
     return 0, "none"
 
@@ -153,9 +163,18 @@ class CallUsage(UsageMetadataCallbackHandler):
     def __init__(self) -> None:
         super().__init__()
         self.failed = False
+        self.may_be_billed = False
         self._invalid = False
         self._seconds: Decimal | None = None
         self._characters: int | None = None
+
+    def reply(self, status: int | None) -> None:
+        """Record a request that left: its reply status, or None if unknown.
+
+        A 4xx reply other than 408 is a rejection, which providers do not bill.
+        """
+        if status is None or not 400 <= status < 500 or status == 408:
+            self.may_be_billed = True
 
     def add_tokens(self, inputs: int, outputs: int) -> None:
         if not _count(inputs) or not _count(outputs):
@@ -195,7 +214,17 @@ class CallUsage(UsageMetadataCallbackHandler):
             or not _count(detail.get("total_tokens", 0))
             for detail in details
         ):
-            return Usage(product, part, service, at, None, None, None, outcome)
+            return Usage(
+                product,
+                part,
+                service,
+                at,
+                None,
+                None,
+                None,
+                outcome,
+                may_be_billed=self.may_be_billed,
+            )
         if details:
             inputs = sum(detail["input_tokens"] for detail in details)
             outputs = sum(detail["output_tokens"] for detail in details)
@@ -226,7 +255,45 @@ class CallUsage(UsageMetadataCallbackHandler):
             outcome,
             float(self._seconds) if self._seconds is not None else None,
             self._characters,
+            self.may_be_billed,
         )
+
+
+# Errors raised before any byte reached the provider.
+_UNSENT = (httpx.ConnectError, httpx.ConnectTimeout, PermissionError)
+
+
+def send_recorded(
+    usage: CallUsage | None, send: Callable[[], httpx.Response]
+) -> httpx.Response:
+    """Send one request and record whether the provider may bill it."""
+    if usage is None:
+        return send()
+    try:
+        response = send()
+    except _UNSENT:
+        raise
+    except BaseException:
+        usage.reply(None)
+        raise
+    usage.reply(response.status_code)
+    return response
+
+
+async def asend_recorded(
+    usage: CallUsage | None, send: Callable[[], Awaitable[httpx.Response]]
+) -> httpx.Response:
+    if usage is None:
+        return await send()
+    try:
+        response = await send()
+    except _UNSENT:
+        raise
+    except BaseException:
+        usage.reply(None)
+        raise
+    usage.reply(response.status_code)
+    return response
 
 
 P = ParamSpec("P")

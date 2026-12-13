@@ -120,6 +120,9 @@ class VoiceSession(Generic[F]):
                     )
             from aifw.voice.pipecat_pipeline import run_call
 
+            # Media reaches the paid services once the call connects.
+            for report in usage.values():
+                report.reply(None)
             record = await run_call(self, usage)
             if record.ended == "failed":
                 for report in usage.values():

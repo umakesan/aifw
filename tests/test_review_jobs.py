@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from importlib.util import find_spec
 from typing import Any
+from unittest.mock import patch
 
 from aifw.core.contracts import PageQuote
 from aifw.core.settings import load_installation
@@ -256,6 +257,39 @@ class ReviewJobsTest(unittest.TestCase):
         )
         self.assertEqual(reader.calls, 1)
         self.assertEqual(state["draft_revision"], store.open_reviews()[0].revision)
+
+    def test_a_transient_reader_failure_is_retried_and_a_rejection_is_not(self):
+        from aifw_langgraph import StepFailed
+
+        from aifw.documents.readers import ReaderError
+
+        class FailsOnce(CountingReader):
+            def __init__(self, transient: bool) -> None:
+                super().__init__()
+                self.transient = transient
+
+            def read(self, source):
+                if self.calls == 0:
+                    self.calls += 1
+                    raise ReaderError("Datalab failed", transient=self.transient)
+                return super().read(source)
+
+        retried = FailsOnce(transient=True)
+        store = MemoryReviewStore()
+        graph = self.document_job(store, retried, statement_models(), InMemorySaver())
+        with patch("time.sleep"):
+            state = run_job(graph, "job")
+        self.assertEqual(retried.calls, 2)
+        self.assertEqual(state["draft_revision"], store.open_reviews()[0].revision)
+
+        rejected = FailsOnce(transient=False)
+        graph = self.document_job(
+            MemoryReviewStore(), rejected, statement_models(), InMemorySaver()
+        )
+        with self.assertRaises(StepFailed) as failure:
+            run_job(graph, "job")
+        self.assertEqual(failure.exception.kind, "reader_failed")
+        self.assertEqual(rejected.calls, 1)
 
 
 if __name__ == "__main__":

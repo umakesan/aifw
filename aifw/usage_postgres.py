@@ -11,9 +11,10 @@ class PostgresUsageSink:
     """A `UsageSink` that keeps content-free usage rows in the product's database.
 
     Each call row records its reservation and, once finished, `charge_basis`:
-    `cost` when the known cost was booked, `bound` when a successful call with
-    no reported cost or an abandoned call booked its reservation, and `none`
-    when nothing was booked.
+    `cost` when the known cost was booked, `bound` when a call that may have
+    been billed (a success, a failure after a send that was not rejected, or
+    an abandoned call) had no reported cost and booked its reservation, and
+    `none` when nothing was booked.
     """
 
     def __init__(self, dsn: str) -> None:

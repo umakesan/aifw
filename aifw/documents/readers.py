@@ -13,13 +13,44 @@ import httpx
 from pydantic import SecretStr, ValidationError
 
 from aifw.core.contracts import Box, ImageRegion, PageQuote, Proof
-from aifw.core.usage import UsageMeter
+from aifw.core.usage import CallUsage, UsageMeter, send_recorded
 from aifw.documents.extraction import SourceRef
-from aifw.policy import GuardedTransport, Policy
+from aifw.policy import Denied, GuardedTransport, Policy, PolicyDenied
 
 
 class ReaderError(ValueError):
-    """Reader failure without captured source content."""
+    """Reader failure without captured source content.
+
+    `transient` is True when the same read may succeed later: a broken
+    connection, a timeout, a rate limit or a server error.
+    """
+
+    def __init__(self, message: str, *, transient: bool = False) -> None:
+        super().__init__(message)
+        self.transient = transient
+
+
+_TRANSIENT_STATUS = {408, 429, 500, 502, 503, 504}
+
+
+def _transient(error: Exception) -> bool:
+    if isinstance(error, httpx.HTTPStatusError):
+        return error.response.status_code in _TRANSIENT_STATUS
+    return isinstance(error, httpx.TransportError)
+
+
+class _RecordedTransport(httpx.BaseTransport):
+    """Record each Datalab send on the call's usage handler."""
+
+    def __init__(self, inner: httpx.BaseTransport, usage: CallUsage | None):
+        self.inner = inner
+        self.usage = usage
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        return send_recorded(self.usage, lambda: self.inner.handle_request(request))
+
+    def close(self) -> None:
+        self.inner.close()
 
 
 def _located(
@@ -227,7 +258,9 @@ class DatalabReader:
         self.meter = meter
 
     def read(self, source: SourceRef) -> tuple[Proof, ...]:
-        route = self.policy.routes[self.service]
+        route = self.policy.routes.get(self.service)
+        if route is None:
+            raise PolicyDenied(Denied(self.service, "unknown_service"))
         self.policy.authorize(self.service, source.data_class, route.endpoint)
         deadline = monotonic() + self.timeout_seconds
         headers = (
@@ -247,10 +280,13 @@ class DatalabReader:
         )
         try:
             with (
-                metered,
+                metered as usage,
                 httpx.Client(
-                    transport=GuardedTransport(
-                        self.policy, self.service, source.data_class, self.transport
+                    transport=_RecordedTransport(
+                        GuardedTransport(
+                            self.policy, self.service, source.data_class, self.transport
+                        ),
+                        usage,
                     ),
                     trust_env=False,
                     follow_redirects=False,
@@ -296,4 +332,5 @@ class DatalabReader:
         except (httpx.HTTPError, TypeError, AttributeError, ValueError) as error:
             if isinstance(error, ReaderError):
                 raise
-            raise ReaderError("Datalab could not read the source") from None
+            transient = _transient(error)
+        raise ReaderError("Datalab could not read the source", transient=transient)

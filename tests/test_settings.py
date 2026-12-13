@@ -12,6 +12,13 @@ from aifw.documents.readers import DatalabReader
 from aifw.policy import DataRule, Denied, Route, admit
 from examples.replay import recorded
 
+DATALAB_ROUTE = """
+[routes.datalab]
+service = "datalab"
+endpoint = "https://synthetic-datalab.invalid/api/v1"
+countries = ["IN"]
+keeps_data_days = 0
+"""
 BASE = """
 product = "synthetic-bank"
 
@@ -154,8 +161,15 @@ class InstallationSettingsTest(unittest.TestCase):
             with self.subTest(limit=limit), self.assertRaises(ValueError):
                 self.load(top=f"month_limit_paise = {limit}\n")
 
+    def test_selected_datalab_reader_needs_its_route(self):
+        with self.assertRaises(ValueError):
+            self.load(top='reader = "datalab"\n')
+        self.load(DATALAB_ROUTE, top='reader = "datalab"\n')
+
     def test_reader_rejects_foreign_policy_or_meter(self):
-        owner = self.load(top='reader = "datalab"\n', sink=RecordingSink())
+        owner = self.load(
+            DATALAB_ROUTE, top='reader = "datalab"\n', sink=RecordingSink()
+        )
         other = self.load(sink=RecordingSink())
         for policy, meter in (
             (other.policy, owner.meter),
@@ -257,7 +271,7 @@ primary = "reader"
     def test_reader_comes_from_the_setting(self):
         readers = {"docling": object(), "datalab": object()}
         self.assertIs(self.load().reader(readers), readers["docling"])
-        datalab = self.load(top='reader = "datalab"\n')
+        datalab = self.load(DATALAB_ROUTE, top='reader = "datalab"\n')
         self.assertIs(datalab.reader(readers), readers["datalab"])
         with self.assertRaisesRegex(ValueError, "datalab"):
             datalab.reader({"docling": readers["docling"]})
