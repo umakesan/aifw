@@ -273,6 +273,7 @@ class DatalabReader:
         file_name = (
             "input.pdf" if source.media_type == "application/pdf" else "input.png"
         )
+        accepted = False
         metered = (
             nullcontext()
             if self.meter is None
@@ -312,11 +313,22 @@ class DatalabReader:
                     if not isinstance(poll, str):
                         raise ReaderError("Datalab did not return a status link")
                     url = urljoin(route.endpoint.rstrip("/") + "/", poll)
+                    accepted = True
                     while monotonic() < deadline:
-                        response = client.get(
-                            url, timeout=max(0.001, deadline - monotonic())
-                        )
-                        response.raise_for_status()
+                        try:
+                            response = client.get(
+                                url, timeout=max(0.001, deadline - monotonic())
+                            )
+                            response.raise_for_status()
+                        except httpx.HTTPError as error:
+                            # A status check may be repeated; the conversion
+                            # itself is never sent again.
+                            if not _transient(error):
+                                raise
+                            sleep(
+                                min(self.poll_seconds, max(0, deadline - monotonic()))
+                            )
+                            continue
                         result = response.json()
                         if result.get("status") == "complete":
                             break
@@ -332,5 +344,7 @@ class DatalabReader:
         except (httpx.HTTPError, TypeError, AttributeError, ValueError) as error:
             if isinstance(error, ReaderError):
                 raise
-            transient = _transient(error)
+            # After Datalab accepted the file, a rerun would convert and bill
+            # it again, so only a failure before acceptance is transient.
+            transient = _transient(error) and not accepted
         raise ReaderError("Datalab could not read the source", transient=transient)

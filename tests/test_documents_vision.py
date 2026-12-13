@@ -80,6 +80,44 @@ class PrintedInvoiceTest(unittest.TestCase):
                     reader.read(invoice_pdf())
                 self.assertIs(failure.exception.transient, transient)
 
+    def test_datalab_retries_status_polls_and_never_resubmits(self):
+        complete = {"status": "complete", "json": {"children": []}}
+
+        def reader(answers):
+            sent: list[str] = []
+
+            def respond(request: httpx.Request) -> httpx.Response:
+                sent.append(request.method)
+                if request.method == "POST":
+                    return httpx.Response(
+                        200, json={"request_check_url": "convert/synthetic"}
+                    )
+                answer = next(answers)
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+
+            built = DatalabReader(
+                replay_installation().policy,
+                transport=httpx.MockTransport(respond),
+                poll_seconds=0,
+                timeout_seconds=1,
+            )
+            return built, sent
+
+        flaky, sent = reader(
+            iter([httpx.ReadTimeout("made-up"), httpx.Response(200, json=complete)])
+        )
+        self.assertEqual(flaky.read(invoice_pdf()), ())
+        self.assertEqual(sent, ["POST", "GET", "GET"])
+
+        stuck, sent = reader(iter(lambda: httpx.Response(503), None))
+        with self.assertRaises(ReaderError) as failure:
+            stuck.read(invoice_pdf())
+        # The accepted conversion may still bill, so a rerun must not resubmit it.
+        self.assertFalse(failure.exception.transient)
+        self.assertEqual(sent.count("POST"), 1)
+
     def test_datalab_poll_cannot_leave_approved_endpoint(self):
         sends: list[str] = []
 
