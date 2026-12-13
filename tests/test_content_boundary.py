@@ -103,6 +103,28 @@ class HostIntegrationTest(unittest.TestCase):
         )
 
 
+class PrepareTest(unittest.TestCase):
+    def test_prepare_runs_inside_the_sealed_call(self):
+        from langchain_core.runnables import RunnableLambda
+
+        router = with_replay(
+            {
+                "documents.extract": lambda: GenericFakeChatModel(
+                    messages=iter([AIMessage(content="made-up reply")])
+                )
+            }
+        )
+        formatter = RunnableLambda(lambda text: [("user", text)])
+        chat = router.chat_model(
+            "documents.extract", "invoice", prepare=formatter.invoke
+        )
+        with collect_runs() as runs:
+            list(chat.stream(MARKER))
+        self.assertEqual(
+            [run for run in runs.traced_runs if MARKER in repr(run.inputs)], []
+        )
+
+
 class DecodingBoundaryTest(unittest.TestCase):
     def test_malformed_structured_output_is_content_free(self):
         router = replay_router(
@@ -149,6 +171,22 @@ class DecodingBoundaryTest(unittest.TestCase):
         denied = ModelSupportCheck(router, data_class="medical_record")
         with self.assertRaises(PolicyDenied):
             denied.supported("question", claim, excerpt)
+
+
+class StructuredStreamTest(unittest.TestCase):
+    def test_structured_streams_yield_only_the_validated_answer(self):
+        good = answer_router().structured("documents.extract", "invoice", Answer)
+        self.assertEqual(list(good.stream("fixture")), [Answer(answer=MARKER)])
+
+        async def collect(call):
+            return [chunk async for chunk in call.astream("fixture")]
+
+        self.assertEqual(asyncio.run(collect(good)), [Answer(answer=MARKER)])
+        bad = replay_router(
+            {"documents.extract": (Candidates, {"fields": {"total": MARKER}})}
+        ).structured("documents.extract", "invoice", Candidates)
+        with self.assertRaises(ModelOutputInvalid):
+            list(bad.stream("fixture"))
 
 
 class RemoteMediaTest(unittest.TestCase):

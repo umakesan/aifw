@@ -486,6 +486,7 @@ class _SealedCall(Runnable[Any, Any]):
             return _decoded(result, self.schema)
 
     def _invoke(self, payload):
+        payload = self._payload(payload)
         with tracing_context(enabled=False):
             for attempt, name in enumerate(self.names):
                 try:
@@ -498,6 +499,7 @@ class _SealedCall(Runnable[Any, Any]):
         raise AssertionError("unreachable")
 
     async def _ainvoke(self, payload):
+        payload = self._payload(payload)
         with tracing_context(enabled=False):
             for attempt, name in enumerate(self.names):
                 try:
@@ -510,6 +512,7 @@ class _SealedCall(Runnable[Any, Any]):
         raise AssertionError("unreachable")
 
     def _stream(self, payload) -> Generator[Any, None, None]:
+        payload = self._payload(payload)
         with tracing_context(enabled=False):
             for attempt, name in enumerate(self.names):
                 started = False
@@ -528,6 +531,7 @@ class _SealedCall(Runnable[Any, Any]):
                 time.sleep(delay)
 
     async def _astream(self, payload) -> AsyncGenerator[Any, None]:
+        payload = self._payload(payload)
         with tracing_context(enabled=False):
             for attempt, name in enumerate(self.names):
                 started = False
@@ -548,18 +552,22 @@ class _SealedCall(Runnable[Any, Any]):
     def invoke(self, input, config: RunnableConfig | None = None, **kwargs):
         if self.schema is None:
             return _join(list(self.stream(input, config)))
-        return _sealed_context().run(self._invoke, self._payload(input))
+        return _sealed_context().run(self._invoke, input)
 
     async def ainvoke(self, input, config: RunnableConfig | None = None, **kwargs):
         if self.schema is None:
             return _join([chunk async for chunk in self.astream(input, config)])
         return await asyncio.create_task(
-            self._ainvoke(self._payload(input)), context=_sealed_context()
+            self._ainvoke(input), context=_sealed_context()
         )
 
     def stream(self, input, config: RunnableConfig | None = None, **kwargs):
+        if self.schema is not None:
+            # A structured answer is one validated value, never raw chunks.
+            yield self.invoke(input, config)
+            return
         context = _sealed_context()
-        chunks = context.run(self._stream, self._payload(input))
+        chunks = context.run(self._stream, input)
         try:
             while True:
                 try:
@@ -571,8 +579,11 @@ class _SealedCall(Runnable[Any, Any]):
             context.run(chunks.close)
 
     async def astream(self, input, config: RunnableConfig | None = None, **kwargs):
+        if self.schema is not None:
+            yield await self.ainvoke(input, config)
+            return
         context = _sealed_context()
-        chunks = self._astream(self._payload(input))
+        chunks = self._astream(input)
 
         async def step():
             return await anext(chunks)
