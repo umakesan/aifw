@@ -162,14 +162,23 @@ class FoundationTest(unittest.TestCase):
         )
 
     def test_a_sign_before_a_currency_code_is_part_of_the_number(self):
-        quotes = ("Refund − INR 840", "Refund -Rs. 840", "(USD 840)", "Total INR 840")
+        quotes = (
+            "Refund − INR 840",
+            "Refund -Rs. 840",
+            "(USD 840)",
+            "Refund - US$ 840",
+            "Refund - R$ 840",
+            "Refund - inr 840",
+            "Refund - Rupees 840",
+            "Total INR 840",
+        )
         located = tuple(
             PageQuote(document_id="made-up", page=1, quote=quote) for quote in quotes
         )
         report = check_proofs({quote: found("840", quote) for quote in quotes}, located)
         self.assertEqual(
             report.failed,
-            {quote: "value_not_in_quote" for quote in quotes[:3]},
+            {quote: "value_not_in_quote" for quote in quotes[:-1]},
         )
 
     def test_whole_money_prefix_and_bounded_matching(self):
