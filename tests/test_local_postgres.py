@@ -12,7 +12,7 @@ from aifw.core.contracts import PageQuote, Scope
 from aifw.documents import Draft, SourceRef, extract
 from aifw.knowledge import ApprovedSource, IndexModel, Knowledge, PostgresIndex
 from aifw.tools import tools_for
-from aifw.vision import ScopedAssets
+from aifw.vision import ScopedAssets, inspect
 from aifw.voice import CallRecord, Turn
 from examples.banking_statement import (
     STATEMENT_LINES,
@@ -233,15 +233,29 @@ class LocalPostgresTest(unittest.TestCase):
             self.assertEqual(unknown.ask(scope, question).status, "do_not_know")
         fabricated = Knowledge(index, model, guide_model(OTHER_CASE, "private-guide:1"))
         self.assertEqual(fabricated.ask(scope, "case update").status, "do_not_know")
+        overclaimed = Knowledge(index, model, guide_model(ENGLISH, supported=False))
+        refusal = overclaimed.ask(scope, "How do I delete a case update?")
+        self.assertEqual(
+            (refusal.status, refusal.reason, refusal.text),
+            ("do_not_know", "unsupported_claim", None),
+        )
         with self.assertRaisesRegex(ValueError, "Index must be rebuilt"):
             Knowledge(
                 index, IndexModel("synthetic-e5", "fixture-v2"), guide_model(ENGLISH)
             ).ask(scope, "case update")
         scoped = ScopedAssets({("doctornet", "another", "secret"): statement_source()})
-        tools = {
-            tool.name: tool
-            for tool in tools_for(scope, knowledge, scoped.resolve, scoped.resolve)
-        }
+
+        def read(scope: Scope, asset_id: str) -> Draft[Statement]:
+            return inspect(
+                asset_id,
+                scope,
+                scoped,
+                statement_type(),
+                StatementReader(),
+                statement_models(),
+            )
+
+        tools = {tool.name: tool for tool in tools_for(scope, knowledge, read, read)}
         self.assertEqual(
             tools["ask"].invoke({"question": "case update"})["status"], "answered"
         )

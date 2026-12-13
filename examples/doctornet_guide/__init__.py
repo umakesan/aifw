@@ -4,7 +4,7 @@ from langchain_core.embeddings import Embeddings
 
 from aifw.core.contracts import PageQuote
 from aifw.documents import SourceRef
-from aifw.knowledge import ProposedAnswer
+from aifw.knowledge import ProposedAnswer, SupportVerdict
 from examples.replay import replay_router
 
 ENGLISH = "To add a case update, open the case and choose Add update."
@@ -35,10 +35,21 @@ class FixtureGuideEmbeddings(Embeddings):
         return [0.0, 0.0, 1.0]
 
 
-def guide_model(text: str | None, passage_id: str = "volunteer-guide-en:1"):
+def guide_model(
+    text: str | None,
+    passage_id: str = "volunteer-guide-en:1",
+    *,
+    supported: bool = True,
+):
+    """Replay the answer model and the separate support check."""
     fixture = {"answers_question": text is not None, "claims": []}
     if text is not None:
         fixture["claims"] = [
             {"sentence": text, "passage_id": passage_id, "quote": text}
         ]
-    return replay_router({"knowledge.answer": (ProposedAnswer, fixture)})
+    return replay_router(
+        {
+            "knowledge.answer": (ProposedAnswer, fixture),
+            "knowledge.support": (SupportVerdict, {"supported": supported}),
+        }
+    )

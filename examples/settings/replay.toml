@@ -57,6 +57,11 @@ provider = "replay"
 service = "replay"
 model = "recorded"
 
+[models."knowledge.support"]
+provider = "replay"
+service = "replay"
+model = "recorded"
+
 [models."voice.notes"]
 provider = "replay"
 service = "replay"
@@ -70,6 +75,9 @@ primary = "vision.extract"
 
 [purposes."knowledge.answer"]
 primary = "knowledge.answer"
+
+[purposes."knowledge.support"]
+primary = "knowledge.support"
 
 [purposes."voice.notes"]
 primary = "voice.notes"

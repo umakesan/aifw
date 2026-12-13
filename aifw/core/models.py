@@ -145,10 +145,10 @@ def _provider_chat(
         sync.headers["Authorization"] = f"Bearer {key}"
         async_.headers["Authorization"] = f"Bearer {key}"
         return ChatCloudflareWorkersAI(
-            model=config.model,
-            account_id=config.account_id,
-            api_token=key,
-            base_url=endpoint,
+            model_name=config.model,
+            cloudflare_account_id=config.account_id,
+            cloudflare_api_token=config.api_key,
+            cloudflare_api_base=endpoint,
             client=sync,
             async_client=async_,
         )
