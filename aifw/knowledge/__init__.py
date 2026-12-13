@@ -268,30 +268,33 @@ class Knowledge:
         )
 
 
-_PUBLISH = """
-WITH unit AS (
-    SELECT e.id FROM langchain_pg_embedding e
-    JOIN langchain_pg_collection c ON e.collection_id = c.uuid
-    WHERE c.name = :collection
-      AND e.cmetadata->>'product' = :product
-      AND e.cmetadata->>'source_id' = :source
-), retired AS (
-    DELETE FROM langchain_pg_embedding
-    WHERE id IN (SELECT id FROM unit)
-      AND cmetadata->>'generation' IS DISTINCT FROM :generation
+_UNIT = """
+FROM langchain_pg_embedding e
+JOIN langchain_pg_collection c ON e.collection_id = c.uuid
+WHERE c.name = :collection
+  AND e.cmetadata->>'product' = :product
+  AND e.cmetadata->>'source_id' = :source
+"""
+_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended(:unit, 0))"
+_CURRENT = (
+    "SELECT count(*) FILTER (WHERE e.cmetadata->>'generation' = :generation), count(*) "
+    + _UNIT
 )
-UPDATE langchain_pg_embedding
-SET cmetadata = jsonb_set(cmetadata, '{state}', '"active"')
-WHERE id IN (SELECT id FROM unit) AND cmetadata->>'generation' = :generation
+_RETIRE = "DELETE FROM langchain_pg_embedding WHERE id IN (SELECT e.id " + _UNIT + ")"
+_INSERT = """
+INSERT INTO langchain_pg_embedding (id, collection_id, embedding, document, cmetadata)
+SELECT :id, c.uuid, CAST(:embedding AS vector), :document, CAST(:metadata AS jsonb)
+FROM langchain_pg_collection c WHERE c.name = :collection
 """
 
 
 class PostgresIndex:
     """Use LangChain's pgvector connector with product and case filters.
 
-    Publishing a source writes a complete generation, then in one transaction
-    retires every other generation of that source in the product and makes
-    the new one active. Search sees active passages only. The collection
+    Publishing a source embeds every passage first, then, in one transaction
+    under a lock for that source in the product, replaces all earlier
+    passages with the complete new generation. Republishing the same
+    generation changes nothing. Search sees active passages only. The collection
     keeps the embedding model and revision it was built with, and refuses
     any other before embedding a query.
     """
@@ -375,39 +378,51 @@ class PostgresIndex:
                 ensure_ascii=False,
             ).encode()
         ).hexdigest()
-        metadata = [
-            {
-                "product": scope.product_id,
-                "case": case,
-                "data_class": data_class,
-                "source_id": item.source_id,
-                "passage_id": item.passage_id,
-                "model": self.model.name,
-                "revision": self.model.revision,
-                "generation": generation,
-                "state": "pending",
-            }
-            for item in passages
-        ]
-        ids = [
-            sha256(
-                json.dumps([self.collection, generation, item.passage_id]).encode()
-            ).hexdigest()
-            for item in passages
-        ]
-        self.store.add_texts(
-            texts=[item.quote for item in passages], metadatas=metadata, ids=ids
+        vectors = self.store.embeddings.embed_documents(
+            [item.quote for item in passages]
         )
+        if len(vectors) != len(passages) or not all(vectors):
+            raise ValueError("The embedding result does not cover every passage")
+        unit = {
+            "collection": self.collection,
+            "product": scope.product_id,
+            "source": source,
+        }
+        rows = [
+            {
+                **unit,
+                "id": sha256(
+                    json.dumps([self.collection, generation, item.passage_id]).encode()
+                ).hexdigest(),
+                "embedding": json.dumps([float(value) for value in vector]),
+                "document": item.quote,
+                "metadata": json.dumps(
+                    {
+                        "product": scope.product_id,
+                        "case": case,
+                        "data_class": data_class,
+                        "source_id": item.source_id,
+                        "passage_id": item.passage_id,
+                        "model": self.model.name,
+                        "revision": self.model.revision,
+                        "generation": generation,
+                        "state": "active",
+                    },
+                    ensure_ascii=False,
+                ),
+            }
+            for item, vector in zip(passages, vectors, strict=True)
+        ]
         with self.store.session_maker() as session, session.begin():
-            session.execute(
-                text(_PUBLISH),
-                {
-                    "collection": self.collection,
-                    "product": scope.product_id,
-                    "source": source,
-                    "generation": generation,
-                },
-            )
+            session.execute(text(_LOCK), {"unit": json.dumps(list(unit.values()))})
+            current, total = session.execute(
+                text(_CURRENT), {**unit, "generation": generation}
+            ).one()
+            if current == total == len(rows):
+                return
+            session.execute(text(_RETIRE), unit)
+            for row in rows:
+                session.execute(text(_INSERT), row)
 
     def search(
         self, scope: Scope, question: str, limit: int, *, data_class: str

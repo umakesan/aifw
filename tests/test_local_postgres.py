@@ -577,6 +577,71 @@ class LocalPostgresTest(unittest.TestCase):
         self.assertEqual(quotes(GUIDE_SCOPE, "x"), [ENGLISH])
         self.assertEqual(quotes(other_case, "x"), [])
 
+    def test_publication_replays_races_and_short_embeddings_keep_a_guide(self):
+        from langchain_core.embeddings import Embeddings
+
+        class Short(Embeddings):
+            def embed_documents(self, texts):
+                return FixtureGuideEmbeddings().embed_documents(texts)[:-1]
+
+            def embed_query(self, text):
+                return FixtureGuideEmbeddings().embed_query(text)
+
+        collection = "guide-" + uuid4().hex
+        knowledge = guide_knowledge(collection)
+        appendix = "Old appendix. " + "Withdrawn appendix line. " * 40
+
+        def publish(target: Knowledge, text: str) -> None:
+            target.add_source(
+                SourceRef(
+                    "volunteer-guide-en", "text/plain", "knowledge", text.encode()
+                ),
+                ApprovedSource(approved_by="fixture-owner", shared=True),
+                GUIDE_SCOPE,
+                FixtureGuideReader(),
+            )
+
+        def quotes() -> list[str]:
+            return sorted(
+                hit.passage.quote
+                for hit in knowledge.index.search(
+                    GUIDE_SCOPE, "x", 10, data_class="knowledge"
+                )
+            )
+
+        publish(knowledge, ENGLISH)
+        with patch.object(
+            knowledge.index.store, "add_texts", side_effect=AssertionError("rewrote")
+        ):
+            publish(knowledge, ENGLISH)
+        self.assertEqual(quotes(), [ENGLISH])
+
+        model = knowledge.model
+        short = Knowledge(
+            PostgresIndex(_index_url(), collection, Short(), model, embedding_length=3),
+            model,
+            guide_model(ENGLISH),
+        )
+        with self.assertRaises(ValueError):
+            publish(short, ENGLISH + "\n" + appendix)
+        self.assertEqual(quotes(), [ENGLISH])
+
+        with ThreadPoolExecutor(max_workers=2) as team:
+            list(
+                team.map(
+                    lambda text: publish(guide_knowledge(collection), text),
+                    (ENGLISH + "\n" + appendix, ENGLISH),
+                )
+            )
+        # Exactly one complete generation survives: the short guide, or both
+        # passages of the long one.
+        published = quotes()
+        self.assertTrue(
+            published == [ENGLISH]
+            or (len(published) == 2 and any("appendix" in q for q in published)),
+            published,
+        )
+
     def test_index_refuses_a_changed_embedding_revision_before_embedding(self):
         from langchain_core.embeddings import Embeddings
 
