@@ -6,7 +6,6 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any, cast
 
-from langchain_core.runnables import RunnableLambda
 from loguru import logger
 from pipecat.frames.frames import (
     BotStoppedSpeakingFrame,
@@ -249,9 +248,7 @@ def _step(session: VoiceSession):
             ("human", payload["input"]),
         ]
 
-    reply = RunnableLambda(messages) | session.models.chat_model(
-        "voice.reply", "call_text"
-    )
+    reply = session.models.chat_model("voice.reply", "call_text", prepare=messages)
     return stt, SileroVADAnalyzer(), LangchainProcessor(reply), tts
 
 

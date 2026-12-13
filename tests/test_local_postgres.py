@@ -520,6 +520,30 @@ class LocalPostgresTest(unittest.TestCase):
         self.assertEqual(state["draft_revision"], review.revision)
         self.assertNoContentInCheckpoints((job_id,), STATEMENT_CONTENT)
 
+    def test_failed_steps_leave_no_content_in_checkpoints(self):
+        from aifw_langgraph import StepFailed, checkpointer, run_job
+
+        class LeakyReader:
+            def read(self, source):
+                raise ValueError(STATEMENT_LINES[0])
+
+        malformed = statement_models({"closing": STATEMENT_LINES[-1]})
+        cases = (
+            ("model_output_invalid", StatementReader(), malformed),
+            ("failed", LeakyReader(), None),
+        )
+        for kind, reader, models in cases:
+            with self.subTest(kind=kind):
+                job_id = "synthetic-failed-" + uuid4().hex
+                with checkpointer(DSN) as saver:
+                    saver.setup()
+                    job = statement_job(self.review_store(), reader, saver, models)
+                    with self.assertRaises(StepFailed) as failure:
+                        run_job(job, job_id)
+                self.assertEqual(failure.exception.kind, kind)
+                self.assertIsNone(failure.exception.__context__)
+                self.assertNoContentInCheckpoints((job_id,), STATEMENT_CONTENT)
+
     def test_reindex_job_restart_adds_each_source_once(self):
         from aifw_langgraph import checkpointer, reindex_job, run_job
         from psycopg import connect

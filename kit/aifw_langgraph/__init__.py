@@ -19,10 +19,14 @@ from langgraph.types import RetryPolicy
 from pydantic import BaseModel, TypeAdapter
 
 from aifw.core.contracts import Proof, Scope
+from aifw.core.failures import ModelOutputInvalid, StepFailed, StepFailure
 from aifw.core.models import ModelRouter
+from aifw.core.usage import LimitReached
 from aifw.documents import DocumentType, Reader, SourceRef
 from aifw.documents.extraction import Candidates, form_draft, select_fields
+from aifw.documents.readers import ReaderError
 from aifw.knowledge import ApprovedSource, Knowledge
+from aifw.policy import PolicyDenied
 from aifw.voice import CallPlan, CallRecord, call_notes
 from aifw_langgraph.store import (
     Decision,
@@ -53,6 +57,7 @@ __all__ = [
     "ReviewStore",
     "SaveOnceKey",
     "Staging",
+    "StepFailed",
     "call_notes_job",
     "checkpointer",
     "dispatch_pending",
@@ -92,11 +97,48 @@ def checkpointer(dsn: str):
 
 
 def _retryable(error: Exception) -> bool:
-    return isinstance(error, (ConnectionError, TimeoutError, httpx.TransportError))
+    return isinstance(error, StepFailed) and error.retryable
+
+
+def _failure(error: Exception) -> StepFailed:
+    """A content-free stand-in for any step error.
+
+    LangGraph writes a failed task's error into the checkpoint, so the
+    original error, which may quote customer text, never leaves the step.
+    """
+    if isinstance(error, StepFailed):
+        return StepFailed(error.kind, retryable=error.retryable)
+    kind: StepFailure
+    if isinstance(error, PolicyDenied):
+        kind = "policy_denied"
+    elif isinstance(error, LimitReached):
+        kind = "limit_reached"
+    elif isinstance(error, ModelOutputInvalid):
+        kind = "model_output_invalid"
+    elif isinstance(error, (ConnectionError, TimeoutError, httpx.TransportError)):
+        return StepFailed("transient", retryable=True)
+    elif isinstance(error, ReaderError):
+        kind = "reader_failed"
+    else:
+        kind = "failed"
+    return StepFailed(kind)
+
+
+def _content_free(operation: Step, job_id: str) -> JobState:
+    failure: StepFailed
+    try:
+        return operation(job_id) or {}
+    except Exception as error:  # noqa: BLE001 - every error is translated
+        failure = _failure(error)
+    # Raised outside the handler, so it carries no cause or context.
+    raise failure
 
 
 def retrying_job(steps: Sequence[tuple[str, Step]], saver: BaseCheckpointSaver) -> Job:
-    """Run steps in order, each retried and checkpointed by job id."""
+    """Run steps in order, each retried and checkpointed by job id.
+
+    A failing step raises `StepFailed`, with a fixed code and no source text.
+    """
     if not steps:
         raise ValueError("A long job needs at least one step")
     graph = StateGraph(JobState)
@@ -104,7 +146,7 @@ def retrying_job(steps: Sequence[tuple[str, Step]], saver: BaseCheckpointSaver) 
     for name, step in steps:
 
         def run(state: JobState, operation: Step = step) -> JobState:
-            return operation(state["job_id"]) or {}
+            return _content_free(operation, state["job_id"])
 
         graph.add_node(
             name, run, retry_policy=RetryPolicy(max_attempts=3, retry_on=_retryable)

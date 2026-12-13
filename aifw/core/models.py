@@ -1,27 +1,31 @@
 """Select LangChain models by purpose and authorize each provider transport."""
 
 import asyncio
+import logging
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncGenerator, Callable, Generator, Mapping
 from contextlib import asynccontextmanager, contextmanager, nullcontext
+from contextvars import Context, ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from random import uniform
 from types import MappingProxyType
-from typing import TypedDict
+from typing import Any, TypedDict
 
 import httpx
 from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.exceptions import ModelRefusalError
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import convert_to_messages, messages_to_dict
+from langchain_core.messages import BaseMessage, convert_to_messages, messages_to_dict
 from langchain_core.prompt_values import PromptValue
-from langchain_core.runnables import Runnable, RunnableConfig, RunnableLambda
-from langchain_core.runnables.config import merge_configs
+from langchain_core.runnables import Runnable, RunnableConfig
+from langchain_core.tracers.stdout import ConsoleCallbackHandler
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langsmith import tracing_context
-from pydantic import BaseModel, SecretStr
+from pydantic import BaseModel, SecretStr, ValidationError
 
+from aifw.core.failures import ModelOutputInvalid
 from aifw.core.usage import LimitReached, UsageMeter, json_utf8_length
 from aifw.policy import (
     Denied,
@@ -116,6 +120,7 @@ def _provider_chat(
             api_key=config.api_key,
             max_tokens=max_output_tokens,
             max_retries=0,
+            cache=False,
             http_client=sync,
             http_async_client=async_,
             timeout=config.timeout_seconds,
@@ -129,6 +134,7 @@ def _provider_chat(
             api_key=config.api_key,
             max_tokens=max_output_tokens,
             max_retries=0,
+            cache=False,
             http_client=sync,
             http_async_client=async_,
             timeout=config.timeout_seconds,
@@ -143,6 +149,7 @@ def _provider_chat(
             vertexai=False,
             max_tokens=max_output_tokens,
             max_retries=0,
+            cache=False,
             timeout=config.timeout_seconds,
             client_args={
                 "transport": transport,
@@ -156,6 +163,7 @@ def _provider_chat(
         return ChatOllama(
             model=config.model,
             base_url=endpoint,
+            cache=False,
             client_kwargs={
                 "transport": transport,
                 "trust_env": False,
@@ -174,6 +182,7 @@ def _provider_chat(
             model_name=config.model,
             max_tokens=max_output_tokens,
             max_retries=0,
+            cache=False,
             cloudflare_account_id=config.account_id,
             cloudflare_api_token=config.api_key,
             cloudflare_api_base=endpoint,
@@ -226,12 +235,43 @@ def _retry_delay(error: Exception, attempt: int) -> float | None:
     return uniform(0.1, min(2.0, 0.2 * 2**attempt))
 
 
-def _input_bound(payload, schema: type[BaseModel] | None) -> int | None:
+def _messages(payload) -> list[BaseMessage]:
     if isinstance(payload, str):
         payload = [("user", payload)]
     elif isinstance(payload, PromptValue):
         payload = payload.to_messages()
-    messages = convert_to_messages(payload)
+    return convert_to_messages(payload)
+
+
+_MEDIA_KEYS = ("url", "image_url", "file_url", "file_uri", "uri")
+
+
+def _remote_reference(block: object) -> bool:
+    """A content block whose media the provider adapter would fetch itself."""
+    if not isinstance(block, Mapping):
+        return False
+    if block.get("source_type") == "url":
+        return True
+    for key in _MEDIA_KEYS:
+        value = block.get(key)
+        if isinstance(value, Mapping):
+            value = value.get("url")
+        if isinstance(value, str) and not value.startswith("data:"):
+            return True
+    return False
+
+
+def _refuse_remote_media(messages: list[BaseMessage], service: str) -> None:
+    for message in messages:
+        if isinstance(message.content, list) and any(
+            _remote_reference(block) for block in message.content
+        ):
+            raise PolicyDenied(Denied(service, "external_media"))
+
+
+def _input_bound(
+    messages: list[BaseMessage], schema: type[BaseModel] | None
+) -> int | None:
     if any(not isinstance(message.content, str) for message in messages):
         return None
     try:
@@ -245,12 +285,264 @@ def _input_bound(payload, schema: type[BaseModel] | None) -> int | None:
         return None
 
 
-def _metered(
-    config: RunnableConfig, usage: BaseCallbackHandler | None
-) -> RunnableConfig:
-    if usage is None:
-        return config
-    return merge_configs(config, {"callbacks": [usage]})
+_SEALED: ContextVar[bool] = ContextVar("aifw_sealed_call", default=False)
+
+
+class _SealedRecords(logging.Filter):
+    """Drop library records written while a framework call holds content."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not _SEALED.get()
+
+
+# The tools parser logs the validation error, with the model's text, at max_tokens.
+logging.getLogger("langchain_core.output_parsers.openai_tools").addFilter(
+    _SealedRecords()
+)
+
+
+class _NoDebugOutput(ConsoleCallbackHandler):
+    """Its presence keeps LangChain's global debug printer out of framework calls."""
+
+    @property
+    def ignore_llm(self) -> bool:
+        return True
+
+    @property
+    def ignore_chain(self) -> bool:
+        return True
+
+    @property
+    def ignore_chat_model(self) -> bool:
+        return True
+
+    @property
+    def ignore_retry(self) -> bool:
+        return True
+
+    @property
+    def ignore_agent(self) -> bool:
+        return True
+
+    @property
+    def ignore_retriever(self) -> bool:
+        return True
+
+    @property
+    def ignore_custom_event(self) -> bool:
+        return True
+
+
+def _inner_config(usage: BaseCallbackHandler | None) -> RunnableConfig:
+    """The only callbacks a framework model call runs: the meter, no host handler."""
+    handlers: list[BaseCallbackHandler] = [_NoDebugOutput()]
+    if usage is not None:
+        handlers.append(usage)
+    return {"callbacks": handlers}
+
+
+def _sealed_context() -> Context:
+    """A context without host tracers, run collectors or parent runs."""
+    context = Context()
+    context.run(_SEALED.set, True)
+    return context
+
+
+def _uncached(model: BaseChatModel) -> BaseChatModel:
+    return model if model.cache is False else model.model_copy(update={"cache": False})
+
+
+def _decoded(result: object, schema: type[BaseModel]) -> BaseModel:
+    """The parsed answer, or a content-free failure without the parser's error."""
+    parsed = None
+    if isinstance(result, Mapping) and result.get("parsing_error") is None:
+        try:
+            parsed = schema.model_validate(result.get("parsed"))
+        except ValidationError:
+            parsed = None
+    if parsed is None:
+        raise ModelOutputInvalid()
+    return parsed
+
+
+class _SealedCall(Runnable[Any, Any]):
+    """Try each model in order, `attempts` times, while sends fail in transit.
+
+    It starts no callback with the input: the host's tracers, debug printer,
+    run collectors and cache never see the customer content. Only the usage
+    meter observes the call.
+    """
+
+    def __init__(
+        self,
+        router: "ModelRouter",
+        purpose: str,
+        data_class: str,
+        schema: type[BaseModel] | None,
+        prepare: Callable[[Any], Any] | None = None,
+    ):
+        selection = router.purposes[purpose]
+        self.router = router
+        self.purpose = purpose
+        self.data_class = data_class
+        self.schema = schema
+        self.prepare = prepare
+        self.names = [
+            name
+            for name in (selection.primary, *selection.fallbacks)
+            for _ in range(selection.attempts)
+        ]
+
+    def _payload(self, payload):
+        return payload if self.prepare is None else self.prepare(payload)
+
+    def _delay(self, error: Exception, attempt: int) -> float | None:
+        if attempt == len(self.names) - 1:
+            return None
+        return _retry_delay(error, attempt)
+
+    def _invoke_once(self, name: str, payload):
+        assert self.schema is not None
+        with self.router._chat(
+            name, self.data_class, self.purpose, payload, self.schema
+        ) as (model, usage):
+            refused = False
+            try:
+                result = model.with_structured_output(
+                    self.schema, include_raw=True
+                ).invoke(payload, _inner_config(usage))
+            except ModelRefusalError:
+                refused = True
+            if refused:
+                raise ModelOutputInvalid()
+            return _decoded(result, self.schema)
+
+    async def _ainvoke_once(self, name: str, payload):
+        assert self.schema is not None
+        async with self.router._achat(
+            name, self.data_class, self.purpose, payload, self.schema
+        ) as (model, usage):
+            refused = False
+            try:
+                result = await model.with_structured_output(
+                    self.schema, include_raw=True
+                ).ainvoke(payload, _inner_config(usage))
+            except ModelRefusalError:
+                refused = True
+            if refused:
+                raise ModelOutputInvalid()
+            return _decoded(result, self.schema)
+
+    def _invoke(self, payload):
+        with tracing_context(enabled=False):
+            for attempt, name in enumerate(self.names):
+                try:
+                    return self._invoke_once(name, payload)
+                except Exception as error:
+                    delay = self._delay(error, attempt)
+                    if delay is None:
+                        raise
+                time.sleep(delay)
+        raise AssertionError("unreachable")
+
+    async def _ainvoke(self, payload):
+        with tracing_context(enabled=False):
+            for attempt, name in enumerate(self.names):
+                try:
+                    return await self._ainvoke_once(name, payload)
+                except Exception as error:
+                    delay = self._delay(error, attempt)
+                    if delay is None:
+                        raise
+                await asyncio.sleep(delay)
+        raise AssertionError("unreachable")
+
+    def _stream(self, payload) -> Generator[Any, None, None]:
+        with tracing_context(enabled=False):
+            for attempt, name in enumerate(self.names):
+                started = False
+                try:
+                    with self.router._chat(
+                        name, self.data_class, self.purpose, payload
+                    ) as (model, usage):
+                        for chunk in model.stream(payload, _inner_config(usage)):
+                            started = True
+                            yield chunk
+                    return
+                except Exception as error:
+                    delay = None if started else self._delay(error, attempt)
+                    if delay is None:
+                        raise
+                time.sleep(delay)
+
+    async def _astream(self, payload) -> AsyncGenerator[Any, None]:
+        with tracing_context(enabled=False):
+            for attempt, name in enumerate(self.names):
+                started = False
+                try:
+                    async with self.router._achat(
+                        name, self.data_class, self.purpose, payload
+                    ) as (model, usage):
+                        async for chunk in model.astream(payload, _inner_config(usage)):
+                            started = True
+                            yield chunk
+                    return
+                except Exception as error:
+                    delay = None if started else self._delay(error, attempt)
+                    if delay is None:
+                        raise
+                await asyncio.sleep(delay)
+
+    def invoke(self, input, config: RunnableConfig | None = None, **kwargs):
+        if self.schema is None:
+            return _join(list(self.stream(input, config)))
+        return _sealed_context().run(self._invoke, self._payload(input))
+
+    async def ainvoke(self, input, config: RunnableConfig | None = None, **kwargs):
+        if self.schema is None:
+            return _join([chunk async for chunk in self.astream(input, config)])
+        return await asyncio.create_task(
+            self._ainvoke(self._payload(input)), context=_sealed_context()
+        )
+
+    def stream(self, input, config: RunnableConfig | None = None, **kwargs):
+        context = _sealed_context()
+        chunks = context.run(self._stream, self._payload(input))
+        try:
+            while True:
+                try:
+                    chunk = context.run(next, chunks)
+                except StopIteration:
+                    return
+                yield chunk
+        finally:
+            context.run(chunks.close)
+
+    async def astream(self, input, config: RunnableConfig | None = None, **kwargs):
+        context = _sealed_context()
+        chunks = self._astream(self._payload(input))
+
+        async def step():
+            return await anext(chunks)
+
+        try:
+            while True:
+                try:
+                    chunk = await asyncio.create_task(step(), context=context)
+                except StopAsyncIteration:
+                    return
+                yield chunk
+        finally:
+            await asyncio.create_task(chunks.aclose(), context=context)
+
+
+def _join(chunks: list[Any]):
+    if not chunks:
+        raise ModelOutputInvalid()
+    message = chunks[0]
+    for chunk in chunks[1:]:
+        message = message + chunk
+    return message
 
 
 class ModelRouter:
@@ -300,7 +592,11 @@ class ModelRouter:
         return httpx.Client(**options), httpx.AsyncClient(**options), transport
 
     def _bounds(
-        self, name: str, config: ModelRoute, payload, schema: type[BaseModel] | None
+        self,
+        name: str,
+        config: ModelRoute,
+        messages: list[BaseMessage],
+        schema: type[BaseModel] | None,
     ) -> tuple[int | None, int | None]:
         if self.meter is None or self.meter.limit_paise is None or name in self.replay:
             return None, None
@@ -316,7 +612,7 @@ class ModelRouter:
         if price is None:
             return None, None
         inputs = (
-            _input_bound(payload, schema) if price.input_paise_per_thousand else None
+            _input_bound(messages, schema) if price.input_paise_per_thousand else None
         )
         if not price.output_paise_per_thousand:
             return inputs, None
@@ -326,10 +622,19 @@ class ModelRouter:
         outputs = remaining // price.output_paise_per_thousand
         return inputs, outputs if outputs > 0 else None
 
+    def _admit(
+        self, name: str, data_class: str, payload, schema
+    ) -> tuple[ModelRoute, str, int | None, int | None]:
+        """Authorize the route and refuse remote media before any reservation."""
+        config, endpoint = self._authorized(name, data_class)
+        messages = _messages(payload)
+        _refuse_remote_media(messages, config.service)
+        inputs, limit = self._bounds(name, config, messages, schema)
+        return config, endpoint, inputs, limit
+
     @contextmanager
     def _chat(self, name: str, data_class: str, purpose: str, payload, schema=None):
-        config, endpoint = self._authorized(name, data_class)
-        inputs, limit = self._bounds(name, config, payload, schema)
+        config, endpoint, inputs, limit = self._admit(name, data_class, payload, schema)
         scope = (
             self.meter.measure(
                 purpose,
@@ -340,9 +645,9 @@ class ModelRouter:
             if self.meter
             else nullcontext()
         )
-        with scope as usage, tracing_context(enabled=False):
+        with scope as usage:
             if name in self.replay:
-                yield self.replay[name](), usage
+                yield _uncached(self.replay[name]()), usage
                 return
             sync, async_, transport = self._clients(
                 config, endpoint, data_class, inputs
@@ -357,8 +662,7 @@ class ModelRouter:
     async def _achat(
         self, name: str, data_class: str, purpose: str, payload, schema=None
     ):
-        config, endpoint = self._authorized(name, data_class)
-        inputs, limit = self._bounds(name, config, payload, schema)
+        config, endpoint, inputs, limit = self._admit(name, data_class, payload, schema)
         scope = (
             self.meter.ameasure(
                 purpose,
@@ -370,109 +674,37 @@ class ModelRouter:
             else nullcontext()
         )
         async with scope as usage:
-            with tracing_context(enabled=False):
-                if name in self.replay:
-                    yield self.replay[name](), usage
-                    return
-                sync, async_, transport = self._clients(
-                    config, endpoint, data_class, inputs
-                )
-                with sync:
-                    async with async_:
-                        yield (
-                            _provider_chat(
-                                config, endpoint, sync, async_, transport, limit
-                            ),
-                            usage,
-                        )
-
-    def _routed(self, purpose: str, choice: Callable[[str], Runnable]) -> Runnable:
-        """Try each model in order, `attempts` times, while sends fail in transit."""
-        selection = self.purposes[purpose]
-        chains = [
-            chain
-            for chain in map(choice, (selection.primary, *selection.fallbacks))
-            for _ in range(selection.attempts)
-        ]
-        if len(chains) == 1:
-            return chains[0]
-
-        def with_delay(chain: Runnable, attempt: int) -> Runnable:
-            def stream(payload, config):
-                started = False
-                try:
-                    for chunk in chain.stream(payload, config):
-                        started = True
-                        yield chunk
-                except Exception as error:
-                    delay = None if started else _retry_delay(error, attempt)
-                    if delay is None:
-                        raise
-                    time.sleep(delay)
-                    raise _RetryableCall("Model attempt failed in transit") from error
-
-            async def astream(payload, config):
-                started = False
-                try:
-                    async for chunk in chain.astream(payload, config):
-                        started = True
-                        yield chunk
-                except Exception as error:
-                    delay = None if started else _retry_delay(error, attempt)
-                    if delay is None:
-                        raise
-                    await asyncio.sleep(delay)
-                    raise _RetryableCall("Model attempt failed in transit") from error
-
-            return RunnableLambda(stream, afunc=astream, name=chain.get_name())
-
-        first, *rest = [
-            with_delay(chain, attempt) for attempt, chain in enumerate(chains[:-1])
-        ] + chains[-1:]
-        return first.with_fallbacks(rest, exceptions_to_handle=(_RetryableCall,))
+            if name in self.replay:
+                yield _uncached(self.replay[name]()), usage
+                return
+            sync, async_, transport = self._clients(
+                config, endpoint, data_class, inputs
+            )
+            with sync:
+                async with async_:
+                    yield (
+                        _provider_chat(
+                            config, endpoint, sync, async_, transport, limit
+                        ),
+                        usage,
+                    )
 
     def structured(
         self, purpose: str, data_class: str, schema: type[BaseModel]
     ) -> Runnable:
-        def choice(name: str) -> Runnable:
-            def invoke(payload, config):
-                with self._chat(name, data_class, purpose, payload, schema) as (
-                    model,
-                    usage,
-                ):
-                    return model.with_structured_output(schema).invoke(
-                        payload, _metered(config, usage)
-                    )
+        """A sealed call that returns `schema`, or raises `ModelOutputInvalid`."""
+        return _SealedCall(self, purpose, data_class, schema)
 
-            async def ainvoke(payload, config):
-                async with self._achat(name, data_class, purpose, payload, schema) as (
-                    model,
-                    usage,
-                ):
-                    return await model.with_structured_output(schema).ainvoke(
-                        payload, _metered(config, usage)
-                    )
+    def chat_model(
+        self,
+        purpose: str,
+        data_class: str,
+        *,
+        prepare: Callable[[Any], Any] | None = None,
+    ) -> Runnable:
+        """Bind a sealed stream to a configured model for a live conversation.
 
-            return RunnableLambda(invoke, afunc=ainvoke, name=name)
-
-        return self._routed(purpose, choice)
-
-    def chat_model(self, purpose: str, data_class: str) -> Runnable:
-        """Bind a stream to a configured model for a live conversation."""
-
-        def choice(name: str) -> Runnable:
-            def stream(payload, config):
-                with self._chat(name, data_class, purpose, payload) as (model, usage):
-                    yield from model.stream(payload, _metered(config, usage))
-
-            async def astream(payload, config):
-                async with self._achat(name, data_class, purpose, payload) as (
-                    model,
-                    usage,
-                ):
-                    async for chunk in model.astream(payload, _metered(config, usage)):
-                        yield chunk
-
-            return RunnableLambda(stream, afunc=astream, name=name)
-
-        return self._routed(purpose, choice)
+        `prepare` turns the input into messages inside the sealed call, so no
+        outer runnable sees the customer text.
+        """
+        return _SealedCall(self, purpose, data_class, None, prepare)

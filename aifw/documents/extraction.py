@@ -9,6 +9,7 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from pydantic.fields import FieldInfo
 
 from aifw.core.contracts import Contract, Field, Proof, RawItem, to_legacy
+from aifw.core.failures import ModelOutputInvalid
 from aifw.core.models import ModelRouter
 from aifw.core.proofs import ProofReport, at_item, check_proofs, normalized
 from aifw.core.review import ReviewMark, ReviewRule, review_mark
@@ -118,7 +119,9 @@ def select_fields(
     response = models.structured(purpose, source.data_class, Candidates).invoke(
         messages
     )
-    return Candidates.model_validate(response)
+    if not isinstance(response, Candidates):
+        raise ModelOutputInvalid()
+    return response
 
 
 def _consistent(cell: Cell, normalizer: Normalizer) -> bool:

@@ -6,10 +6,10 @@ from dataclasses import dataclass
 from typing import Literal, Protocol
 
 from langchain_core.embeddings import Embeddings
-from langchain_core.exceptions import OutputParserException
-from pydantic import StrictBool, ValidationError
+from pydantic import StrictBool
 
 from aifw.core.contracts import Contract, Field, NonEmpty, Passage, Scope
+from aifw.core.failures import ModelOutputInvalid
 from aifw.core.models import ModelRouter
 from aifw.core.proofs import check_proofs
 from aifw.documents import Reader, SourceRef
@@ -112,9 +112,11 @@ class ModelSupportCheck:
             output = self.router.structured(
                 self.purpose, self.data_class, SupportVerdict
             ).invoke(messages)
-            return SupportVerdict.model_validate(output).supported
-        except (OutputParserException, ValidationError):
+        except ValueError:
+            # A malformed or refused verdict, including the content-free
+            # ModelOutputInvalid. Policy and budget denials are not ValueErrors.
             return False
+        return isinstance(output, SupportVerdict) and output.supported
 
 
 class Answer(Contract):
@@ -218,10 +220,12 @@ class Knowledge:
                 ),
             ),
         ]
-        output = self.router.structured(
-            "knowledge.answer", self.data_class, ProposedAnswer
-        ).invoke(messages)
-        proposed = ProposedAnswer.model_validate(output)
+        try:
+            proposed = self.router.structured(
+                "knowledge.answer", self.data_class, ProposedAnswer
+            ).invoke(messages)
+        except ModelOutputInvalid:
+            return Answer(status="do_not_know", reason="model_output_invalid")
         if not proposed.answers_question or not proposed.claims:
             return Answer(status="do_not_know", reason="unsupported_question")
 

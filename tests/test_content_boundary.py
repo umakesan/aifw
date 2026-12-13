@@ -1,0 +1,196 @@
+"""Framework model calls keep customer content inside their own boundary."""
+
+import asyncio
+import io
+import logging
+import unittest
+from contextlib import redirect_stdout
+from unittest.mock import patch
+
+import httpx
+from langchain_core.caches import InMemoryCache
+from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.globals import set_debug, set_llm_cache
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+from langchain_core.messages import AIMessage
+from langchain_core.tracers.context import collect_runs
+from pydantic import BaseModel, SecretStr
+
+from aifw.core.contracts import Passage
+from aifw.core.failures import ModelOutputInvalid
+from aifw.core.models import ModelRoute, ModelRouter, Selection
+from aifw.documents.extraction import Candidates
+from aifw.knowledge import Claim, ModelSupportCheck
+from aifw.policy import PolicyDenied
+from examples.replay import replay_router
+
+MARKER = "SYNTHETIC-CUSTOMER-7731"
+
+
+class Answer(BaseModel):
+    answer: str
+
+
+class Recorder(BaseCallbackHandler):
+    def __init__(self) -> None:
+        self.seen: list[str] = []
+
+    def on_chain_start(self, serialized, inputs, **kwargs):
+        self.seen.append(repr(inputs))
+
+    def on_chat_model_start(self, serialized, messages, **kwargs):
+        self.seen.append(repr(messages))
+
+    def on_llm_end(self, response, **kwargs):
+        self.seen.append(repr(response))
+
+
+def with_replay(replay) -> ModelRouter:
+    base = replay_router({})
+    return ModelRouter(base.policy, base.models, base.purposes, replay=replay)
+
+
+def answer_router():
+    return replay_router({"documents.extract": (Answer, {"answer": MARKER})})
+
+
+class HostIntegrationTest(unittest.TestCase):
+    def test_host_callbacks_tracing_debug_and_cache_capture_nothing(self):
+        recorder = Recorder()
+        cache = InMemoryCache()
+        output = io.StringIO()
+        set_llm_cache(cache)
+        set_debug(True)
+        try:
+            with collect_runs() as runs, redirect_stdout(output):
+                chain = answer_router().structured(
+                    "documents.extract", "invoice", Answer
+                )
+                result = chain.invoke(MARKER, {"callbacks": [recorder]})
+        finally:
+            set_debug(False)
+            set_llm_cache(None)
+        self.assertEqual(result, Answer(answer=MARKER))
+        self.assertNotIn(MARKER, output.getvalue())
+        self.assertEqual([seen for seen in recorder.seen if MARKER in seen], [])
+        self.assertEqual(
+            [run for run in runs.traced_runs if MARKER in repr(run.inputs)], []
+        )
+        self.assertEqual(cache._cache, {})
+
+    def test_async_stream_is_sealed_too(self):
+        router = with_replay(
+            {
+                "documents.extract": lambda: GenericFakeChatModel(
+                    messages=iter([AIMessage(content=MARKER)])
+                )
+            }
+        )
+        recorder = Recorder()
+
+        async def collect():
+            chat = router.chat_model("documents.extract", "invoice")
+            return [
+                chunk async for chunk in chat.astream(MARKER, {"callbacks": [recorder]})
+            ]
+
+        with collect_runs() as runs:
+            chunks = asyncio.run(collect())
+        self.assertEqual("".join(chunk.content for chunk in chunks), MARKER)
+        self.assertEqual([seen for seen in recorder.seen if MARKER in seen], [])
+        self.assertEqual(
+            [run for run in runs.traced_runs if MARKER in repr(run.inputs)], []
+        )
+
+
+class DecodingBoundaryTest(unittest.TestCase):
+    def test_malformed_structured_output_is_content_free(self):
+        router = replay_router(
+            {"documents.extract": (Candidates, {"fields": {"total": MARKER}})}
+        )
+        records: list[str] = []
+
+        class Capture(logging.Handler):
+            def emit(self, record):
+                records.append(self.format(record))
+
+        handler = Capture(level=logging.DEBUG)
+        root = logging.getLogger()
+        root.addHandler(handler)
+        previous = root.level
+        root.setLevel(logging.DEBUG)
+        try:
+            with self.assertRaises(ModelOutputInvalid) as failure:
+                router.structured("documents.extract", "invoice", Candidates).invoke(
+                    "fixture"
+                )
+        finally:
+            root.removeHandler(handler)
+            root.setLevel(previous)
+        error = failure.exception
+        self.assertNotIn(MARKER, repr(error) + str(error))
+        self.assertIsNone(error.__cause__)
+        self.assertIsNone(error.__context__)
+        self.assertEqual([record for record in records if MARKER in record], [])
+
+    def test_support_check_refuses_any_malformed_verdict_but_keeps_denials(self):
+        class Broken(GenericFakeChatModel):
+            def bind_tools(self, tools, **kwargs):
+                return self.bind(tools=tools, **kwargs)
+
+            def _generate(self, *args, **kwargs):
+                raise ValueError(MARKER)
+
+        router = with_replay({"knowledge.support": lambda: Broken(messages=iter([]))})
+        check = ModelSupportCheck(router, data_class="knowledge")
+        claim = Claim(sentence="made-up", passage_id="guide:1", quote="made-up")
+        excerpt = Passage(source_id="guide", passage_id="guide:1", quote="made-up")
+        self.assertFalse(check.supported("question", claim, excerpt))
+        denied = ModelSupportCheck(router, data_class="medical_record")
+        with self.assertRaises(PolicyDenied):
+            denied.supported("question", claim, excerpt)
+
+
+class RemoteMediaTest(unittest.TestCase):
+    def media(self, url: str):
+        return [
+            (
+                "user",
+                [
+                    {"type": "text", "text": "Read the photo"},
+                    {"type": "image_url", "image_url": {"url": url}},
+                ],
+            )
+        ]
+
+    def test_remote_media_reference_is_refused_before_any_send(self):
+        policy = replay_router({}).policy
+        route = ModelRoute("openai", "replay", "synthetic", SecretStr("fixture"))
+        router = ModelRouter(policy, {"a": route}, {"test": Selection("a")})
+        sent: list[httpx.Request] = []
+
+        def record(request: httpx.Request) -> httpx.Response:
+            sent.append(request)
+            return httpx.Response(500)
+
+        transport = httpx.MockTransport(record)
+        for url in ("https://example.invalid/photo.png", "gs://bucket/photo.png"):
+            with (
+                self.subTest(url=url),
+                patch("httpx.HTTPTransport", return_value=transport),
+            ):
+                with self.assertRaises(PolicyDenied) as denial:
+                    router.structured("test", "invoice", Answer).invoke(self.media(url))
+                self.assertEqual(denial.exception.denial.reason, "external_media")
+        self.assertEqual(sent, [])
+
+    def test_inline_media_still_reaches_the_model(self):
+        router = replay_router({"documents.extract": (Answer, {"answer": "seen"})})
+        answer = router.structured("documents.extract", "invoice", Answer).invoke(
+            self.media("data:image/png;base64,iVBORw0KGgo=")
+        )
+        self.assertEqual(answer, Answer(answer="seen"))
+
+
+if __name__ == "__main__":
+    unittest.main()
