@@ -1,13 +1,27 @@
 import asyncio
 import json
 import unittest
+from unittest.mock import Mock, patch
 
 import httpx
 from pydantic import SecretStr
 
+from aifw.core.contracts import Passage, Scope
 from aifw.core.models import ModelRoute
+from aifw.core.usage import LimitReached, Price, UsageMeter
+from aifw.knowledge import (
+    Claim,
+    IndexModel,
+    Knowledge,
+    ModelSupportCheck,
+    PostgresIndex,
+    ProposedAnswer,
+    SearchHit,
+    SupportVerdict,
+)
 from aifw.knowledge.embeddings import RemoteEmbeddings
 from aifw.policy import DataRule, Policy, PolicyDenied, Route
+from examples.replay import replay_router
 
 CLOUDFLARE = "https://api.cloudflare.com/client/v4"
 ROUTE = ModelRoute(
@@ -59,6 +73,51 @@ class RecordedCloudflare:
 
 
 class RemoteEmbeddingsTest(unittest.TestCase):
+    def test_remote_index_rejects_source_and_query_class_mismatch(self):
+        recorded = RecordedCloudflare()
+        embeddings = RemoteEmbeddings(
+            ROUTE,
+            cloudflare_policy("guide"),
+            data_class="guide",
+            replay=recorded.transport,
+        )
+        with patch("langchain_postgres.PGVector") as connector:
+            index = PostgresIndex(
+                "unused", "fixture", embeddings, IndexModel("fixture", "1")
+            )
+        scope = Scope(product_id="fixture", case_id="synthetic")
+        passage = Passage(
+            source_id="fixture", passage_id="1", quote="made-up patient note"
+        )
+        with self.assertRaises(PolicyDenied):
+            index.add(scope, [passage], shared=False, data_class="patient_note")
+        with self.assertRaises(PolicyDenied):
+            index.search(scope, "made-up patient query", 1, data_class="patient_note")
+        connector.return_value.add_texts.assert_not_called()
+        connector.return_value.similarity_search_with_score.assert_not_called()
+        self.assertEqual(recorded.requests, [])
+
+    def test_embedding_requests_reserve_each_batch_and_stop_when_cap_is_hit(self):
+        recorded = RecordedCloudflare()
+        sink = Mock()
+        sink.reserve.side_effect = [True, False]
+        meter = UsageMeter("fixture", sink, 300, {"cloudflare": Price(1000, 0, 300)})
+        embeddings = RemoteEmbeddings(
+            ROUTE,
+            cloudflare_policy("knowledge"),
+            meter=meter,
+            replay=recorded.transport,
+        )
+        self.assertEqual(embeddings.embed_query("guide"), [5.0, 1.0, 0.0])
+        with self.assertRaises(LimitReached):
+            asyncio.run(embeddings.aembed_documents(["made-up guide"]))
+        self.assertEqual(len(recorded.requests), 1)
+        self.assertEqual(sink.reserve.call_count, 2)
+        self.assertEqual(
+            [record.args[-1].outcome for record in sink.finish.call_args_list],
+            ["ok", "limit_reached"],
+        )
+
     def test_cloudflare_embeddings_replay_through_the_send_gate(self):
         recorded = RecordedCloudflare()
         embeddings = RemoteEmbeddings(
@@ -94,6 +153,53 @@ class RemoteEmbeddingsTest(unittest.TestCase):
         with self.assertRaises(PolicyDenied):
             asyncio.run(embeddings.aembed_documents(["made-up patient note"]))
         self.assertEqual(recorded.requests, [])
+
+
+class SupportCheckTest(unittest.TestCase):
+    def test_malformed_support_verdict_refuses_without_leaking_model_text(self):
+        router = replay_router(
+            {
+                "knowledge.support": (SupportVerdict, {"supported": "made-up client"}),
+            }
+        )
+        passage = Passage(source_id="fixture", passage_id="1", quote="Guide text")
+        claim = Claim(sentence="Guide text", passage_id="1", quote="Guide text")
+        self.assertFalse(
+            ModelSupportCheck(router).supported("Question?", claim, passage)
+        )
+
+    def test_support_check_receives_the_exact_excerpt_returned_to_caller(self):
+        source = Passage(
+            source_id="fixture",
+            passage_id="1",
+            quote="After inspection, the clinic may reopen.",
+        )
+        quote = "the clinic may reopen."
+        router = replay_router(
+            {
+                "knowledge.answer": (
+                    ProposedAnswer,
+                    {
+                        "answers_question": True,
+                        "claims": [
+                            {"sentence": quote, "passage_id": "1", "quote": quote}
+                        ],
+                    },
+                )
+            }
+        )
+        index = Mock()
+        index.model = IndexModel("fixture", "1")
+        index.search.return_value = [SearchHit(source, 1)]
+        support = Mock()
+        support.supported.side_effect = lambda question, claim, proof: (
+            "After" in proof.quote
+        )
+        answer = Knowledge(index, index.model, router, support=support).ask(
+            Scope(product_id="fixture", case_id="synthetic"), "May the clinic reopen?"
+        )
+        self.assertEqual(answer.status, "do_not_know")
+        self.assertEqual(support.supported.call_args.args[-1].quote, quote)
 
     def test_global_route_reaches_cloudflare_only_through_a_rule_naming_global(self):
         cases = (

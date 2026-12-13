@@ -41,10 +41,10 @@ class VoiceSettings:
     realtime_key: SecretStr | None = None
     stt_service: str = "sarvam-stt"
     tts_service: str = "sarvam-tts"
-    sarvam_stt_model: str = "saaras:v4"
-    sarvam_tts_model: str = "bulbul:v3"
     sarvam_key: SecretStr | None = None
     max_call_seconds: float = 900
+    sarvam_stt_model: str = field(default="saaras:v4", kw_only=True)
+    sarvam_tts_model: str = field(default="bulbul:v3", kw_only=True)
 
 
 class Turn(Contract):

@@ -9,10 +9,12 @@ from typing import Any, cast
 from langchain_core.runnables import RunnableLambda
 from loguru import logger
 from pipecat.frames.frames import (
+    BotStoppedSpeakingFrame,
     EndFrame,
     Frame,
     InputAudioRawFrame,
     MetricsFrame,
+    OutputAudioRawFrame,
     VADUserStartedSpeakingFrame,
     VADUserStoppedSpeakingFrame,
 )
@@ -110,6 +112,21 @@ class _AudioClock(FrameProcessor):
         await self.push_frame(frame, direction)
 
 
+class _PlaybackClock(FrameProcessor):
+    def __init__(self, clock: TurnClock):
+        super().__init__()
+        self.clock = clock
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        await super().process_frame(frame, direction)
+        if direction == FrameDirection.DOWNSTREAM:
+            if isinstance(frame, OutputAudioRawFrame):
+                self.clock.played(frame.num_frames, frame.sample_rate)
+            elif isinstance(frame, BotStoppedSpeakingFrame):
+                self.clock.stopped("assistant")
+        await self.push_frame(frame, direction)
+
+
 class _QuietPipecat:
     """Silence Pipecat's logs, which can hold the caller's words, during calls.
 
@@ -139,7 +156,7 @@ class _QuietPipecat:
 _QUIET = _QuietPipecat()
 
 
-def _live(session: VoiceSession):
+def _live(session: VoiceSession, clock: TurnClock):
     from pipecat.services.openai.realtime.llm import OpenAIRealtimeLLMService
 
     endpoint, authorize = session.make_authorizer(
@@ -150,6 +167,18 @@ def _live(session: VoiceSession):
         raise ValueError("A configured Realtime key is required")
 
     class Live(OpenAIRealtimeLLMService):
+        async def _handle_evt_speech_started(self, evt):
+            clock.live_started(evt.item_id, evt.audio_start_ms)
+            await super()._handle_evt_speech_started(evt)
+
+        async def _handle_evt_speech_stopped(self, evt):
+            clock.live_stopped(evt.item_id, evt.audio_end_ms)
+            await super()._handle_evt_speech_stopped(evt)
+
+        async def handle_evt_input_audio_transcription_completed(self, evt):
+            clock.live_said(evt.item_id, evt.transcript)
+            await super().handle_evt_input_audio_transcription_completed(evt)
+
         async def _connect(self):
             if self._websocket is None:
                 self._websocket = await _provider_socket(
@@ -270,7 +299,7 @@ async def _run_call(
     heard = _AudioClock(clock)
     if session.settings.mode == "live":
         aggregators = LLMContextAggregatorPair(context, realtime_service_mode=True)
-        live = _live(session)
+        live = _live(session, clock)
         if usage:
             _collect_usage(live, usage["voice.live"])
         processors = [transport.input(), heard, aggregators.user(), live]
@@ -290,28 +319,32 @@ async def _run_call(
         )
         processors = [transport.input(), heard, stt, aggregators.user(), reply, tts]
 
-    @aggregators.user().event_handler("on_user_turn_started")
-    async def user_started(aggregator, strategy):
-        clock.started("caller")
+    if session.settings.mode == "step":
 
-    @aggregators.user().event_handler("on_user_turn_stopped")
-    async def user_stopped(aggregator, strategy, message):
-        clock.stopped("caller")
+        @aggregators.user().event_handler("on_user_turn_started")
+        async def user_started(aggregator, strategy):
+            clock.started("caller")
 
-    @aggregators.user().event_handler("on_user_turn_message_added")
-    async def user_said(aggregator, message):
-        clock.said("caller", message.content or "")
+        @aggregators.user().event_handler("on_user_turn_stopped")
+        async def user_stopped(aggregator, strategy, message):
+            clock.stopped("caller")
 
-    @aggregators.assistant().event_handler("on_assistant_turn_started")
-    async def assistant_started(aggregator):
-        clock.started("assistant")
+        @aggregators.user().event_handler("on_user_turn_message_added")
+        async def user_said(aggregator, message):
+            clock.said("caller", message.content or "")
 
     @aggregators.assistant().event_handler("on_assistant_turn_stopped")
     async def assistant_stopped(aggregator, message):
         clock.said("assistant", message.content or "")
-        clock.stopped("assistant")
 
-    pipeline = Pipeline([*processors, transport.output(), aggregators.assistant()])
+    pipeline = Pipeline(
+        [
+            *processors,
+            transport.output(),
+            _PlaybackClock(clock),
+            aggregators.assistant(),
+        ]
+    )
     worker = PipelineWorker(
         pipeline,
         params=PipelineParams(

@@ -258,6 +258,37 @@ class VoiceAccountingTest(unittest.IsolatedAsyncioTestCase):
 
 
 class VoiceContractTest(unittest.TestCase):
+    def test_old_voice_settings_positional_keys_still_bind(self):
+        realtime, sarvam = SecretStr("fake realtime"), SecretStr("fake sarvam")
+        settings = VoiceSettings(
+            "step", "live", "model", realtime, "stt", "tts", sarvam, 12
+        )
+        self.assertEqual((settings.sarvam_key, settings.max_call_seconds), (sarvam, 12))
+
+    def test_reply_duration_uses_audio_sent_after_the_caller_stops(self):
+        clock = FixtureCallAudio(16000).clock
+        clock.hear(16000, 16000)
+        clock.started("assistant")
+        clock.played(24000, 24000)
+        clock.said("assistant", "made-up reply")
+        clock.stopped("assistant")
+        (turn,) = clock.turns()
+        self.assertEqual((turn.start_ms, turn.end_ms), (1000, 2000))
+
+    def test_delayed_realtime_items_keep_provider_offsets_and_transcript(self):
+        clock = FixtureCallAudio(16000).clock
+        clock.hear(16000, 16000)
+        clock.live_started("first", 15)
+        clock.live_stopped("first", 200)
+        clock.live_started("second", 400)
+        clock.live_said("second", "second")
+        clock.live_said("first", "first")
+        clock.live_stopped("second", 800)
+        self.assertEqual(
+            [(turn.text, turn.start_ms, turn.end_ms) for turn in clock.turns()],
+            [("first", 15, 200), ("second", 400, 800)],
+        )
+
     def test_default_live_policy_denies_before_loading_media_runtime(self):
         line = PhoneLine(object(), "synthetic-session", "synthetic-stream", PHONE)
         session = VoiceSession(line, plan(), live_policy("US"), note_models())
@@ -314,7 +345,7 @@ class VoiceContractTest(unittest.TestCase):
                 call.clock.said("caller", CALLER)
                 call.clock.stopped("caller")
                 call.clock.started("assistant")
-                call.play_until(3100)
+                call.clock.played(19200, 24000)
                 call.clock.said("assistant", "ಧನ್ಯವಾದಗಳು")
                 call.clock.stopped("assistant")
                 record = CallRecord(

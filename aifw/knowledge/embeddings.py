@@ -6,6 +6,7 @@ import httpx
 from langchain_core.embeddings import Embeddings
 
 from aifw.core.models import ModelRoute
+from aifw.core.usage import CallUsage, UsageMeter
 from aifw.policy import (
     Denied,
     GuardedAsyncTransport,
@@ -13,6 +14,69 @@ from aifw.policy import (
     Policy,
     PolicyDenied,
 )
+
+
+def _record_embedding_usage(response: httpx.Response, usage: CallUsage) -> None:
+    if not response.is_success:
+        usage.failed = True
+        return
+    try:
+        payload = response.json()
+    except ValueError:
+        usage.failed = True
+        return
+    if isinstance(payload, dict):
+        report = payload.get("usage")
+        if isinstance(report, dict) and "prompt_tokens" in report:
+            usage.add_tokens(report["prompt_tokens"], 0)
+
+
+class _BilledEmbeddingsTransport(httpx.BaseTransport, httpx.AsyncBaseTransport):
+    def __init__(
+        self,
+        sync: GuardedTransport | None,
+        async_: GuardedAsyncTransport | None,
+        meter: UsageMeter,
+        service: str,
+    ):
+        self.sync = sync
+        self.async_ = async_
+        self.meter = meter
+        self.service = service
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        assert self.sync is not None
+        with self.meter.measure(
+            "knowledge.embed",
+            self.service,
+            max_input_tokens=len(request.read()),
+            max_output_tokens=0,
+        ) as usage:
+            response = self.sync.handle_request(request)
+            response.read()
+            _record_embedding_usage(response, usage)
+            return response
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        assert self.async_ is not None
+        async with self.meter.ameasure(
+            "knowledge.embed",
+            self.service,
+            max_input_tokens=len(await request.aread()),
+            max_output_tokens=0,
+        ) as usage:
+            response = await self.async_.handle_async_request(request)
+            await response.aread()
+            _record_embedding_usage(response, usage)
+            return response
+
+    def close(self) -> None:
+        if self.sync is not None:
+            self.sync.close()
+
+    async def aclose(self) -> None:
+        if self.async_ is not None:
+            await self.async_.aclose()
 
 
 class LocalE5Embeddings(Embeddings):
@@ -51,6 +115,7 @@ class RemoteEmbeddings(Embeddings):
         policy: Policy,
         *,
         data_class: str = "knowledge",
+        meter: UsageMeter | None = None,
         replay: httpx.MockTransport | None = None,
     ):
         if config.provider not in {"cloudflare", "openai", "vercel"}:
@@ -62,6 +127,7 @@ class RemoteEmbeddings(Embeddings):
         self.config = config
         self.policy = policy
         self.data_class = data_class
+        self.meter = meter
         self.replay = replay
 
     def _endpoint(self) -> str:
@@ -73,9 +139,16 @@ class RemoteEmbeddings(Embeddings):
         return route.endpoint
 
     def _client(self) -> httpx.Client:
+        guarded = GuardedTransport(
+            self.policy, self.config.service, self.data_class, self.replay
+        )
         return httpx.Client(
-            transport=GuardedTransport(
-                self.policy, self.config.service, self.data_class, self.replay
+            transport=(
+                _BilledEmbeddingsTransport(
+                    guarded, None, self.meter, self.config.service
+                )
+                if self.meter is not None
+                else guarded
             ),
             timeout=self.config.timeout_seconds,
             trust_env=False,
@@ -83,9 +156,16 @@ class RemoteEmbeddings(Embeddings):
         )
 
     def _async_client(self) -> httpx.AsyncClient:
+        guarded = GuardedAsyncTransport(
+            self.policy, self.config.service, self.data_class, self.replay
+        )
         return httpx.AsyncClient(
-            transport=GuardedAsyncTransport(
-                self.policy, self.config.service, self.data_class, self.replay
+            transport=(
+                _BilledEmbeddingsTransport(
+                    None, guarded, self.meter, self.config.service
+                )
+                if self.meter is not None
+                else guarded
             ),
             timeout=self.config.timeout_seconds,
             trust_env=False,

@@ -78,6 +78,7 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
             counter = 0
             speaking = False
             quiet = 0
+            turn = 0
             response: asyncio.Task | None = None
 
             async def send(event_type, **fields):
@@ -109,13 +110,14 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
                         quiet = 0 if voiced else quiet + 1
                         if voiced and not speaking:
                             speaking = True
+                            turn += 1
                             interrupted = response is not None and not response.done()
                             if interrupted:
                                 response.cancel()
                             await send(
                                 "input_audio_buffer.speech_started",
-                                audio_start_ms=0,
-                                item_id="caller",
+                                audio_start_ms=80 if turn == 1 else 2500,
+                                item_id=f"caller-{turn}",
                             )
                             if interrupted:
                                 await send(
@@ -134,12 +136,12 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
                             speaking = False
                             await send(
                                 "input_audio_buffer.speech_stopped",
-                                audio_end_ms=500,
-                                item_id="caller",
+                                audio_end_ms=500 if turn == 1 else 3000,
+                                item_id=f"caller-{turn}",
                             )
                             await send(
                                 "conversation.item.input_audio_transcription.completed",
-                                item_id="caller",
+                                item_id=f"caller-{turn}",
                                 content_index=0,
                                 transcript=CALLER,
                             )
@@ -329,6 +331,12 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(
                         (row.input_tokens, row.output_tokens, row.cost_paise),
                         (12, 3, 18),
+                    )
+                    caller = next(
+                        turn for turn in results[0].turns if turn.speaker == "caller"
+                    )
+                    self.assertEqual(
+                        (caller.start_ms, caller.end_ms, caller.text), (80, 500, CALLER)
                     )
                 else:
                     self.assertGreater(usage["voice.stt"].audio_seconds, 0)

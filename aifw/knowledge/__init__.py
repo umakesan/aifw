@@ -6,11 +6,15 @@ from dataclasses import dataclass
 from typing import Literal, Protocol
 
 from langchain_core.embeddings import Embeddings
+from langchain_core.exceptions import OutputParserException
+from pydantic import StrictBool, ValidationError
 
 from aifw.core.contracts import Contract, Field, NonEmpty, Passage, Scope
 from aifw.core.models import ModelRouter
 from aifw.core.proofs import check_proofs
 from aifw.documents import Reader, SourceRef
+from aifw.knowledge.embeddings import RemoteEmbeddings
+from aifw.policy import Denied, PolicyDenied
 
 _SHARED = "__approved_guide__"
 
@@ -31,11 +35,16 @@ class KnowledgeIndex(Protocol):
     model: IndexModel
 
     def add(
-        self, scope: Scope, passages: Sequence[Passage], *, shared: bool
+        self,
+        scope: Scope,
+        passages: Sequence[Passage],
+        *,
+        shared: bool,
+        data_class: str,
     ) -> None: ...
 
     def search(
-        self, scope: Scope, question: str, limit: int
+        self, scope: Scope, question: str, limit: int, *, data_class: str
     ) -> Sequence[SearchHit]: ...
 
 
@@ -56,7 +65,7 @@ class ProposedAnswer(Contract):
 
 
 class SupportVerdict(Contract):
-    supported: bool
+    supported: StrictBool
 
 
 class SupportCheck(Protocol):
@@ -99,10 +108,13 @@ class ModelSupportCheck:
                 ),
             ),
         ]
-        output = self.router.structured(
-            self.purpose, self.data_class, SupportVerdict
-        ).invoke(messages)
-        return SupportVerdict.model_validate(output).supported
+        try:
+            output = self.router.structured(
+                self.purpose, self.data_class, SupportVerdict
+            ).invoke(messages)
+            return SupportVerdict.model_validate(output).supported
+        except (OutputParserException, ValidationError):
+            return False
 
 
 class Answer(Contract):
@@ -126,6 +138,8 @@ class Knowledge:
     ):
         if not 0 <= threshold <= 1 or limit < 1:
             raise ValueError("Invalid Knowledge threshold or result limit")
+        if isinstance(index, PostgresIndex):
+            index.check_router(router)
         self.index = index
         self.model = model
         self.router = router
@@ -162,7 +176,9 @@ class Knowledge:
         ]
         if not passages:
             raise ValueError("Approved source has no readable content")
-        self.index.add(scope, passages, shared=approval.shared)
+        self.index.add(
+            scope, passages, shared=approval.shared, data_class=source.data_class
+        )
         return source.reference
 
     def ask(self, scope: Scope, question: str) -> Answer:
@@ -171,7 +187,9 @@ class Knowledge:
             return Answer(status="do_not_know", reason="empty_question")
         passages = {
             hit.passage.passage_id: hit.passage
-            for hit in self.index.search(scope, question, self.limit)
+            for hit in self.index.search(
+                scope, question, self.limit, data_class=self.data_class
+            )
             if hit.score >= self.threshold
         }
         if not passages:
@@ -227,8 +245,8 @@ class Knowledge:
         if check_proofs(cited, tuple(passages.values())).failed:
             return Answer(status="do_not_know", reason="proof_failed")
         if not all(
-            self.support.supported(question, claim, passages[claim.passage_id])
-            for claim in proposed.claims
+            self.support.supported(question, claim, proof)
+            for claim, proof in zip(proposed.claims, proofs, strict=True)
         ):
             return Answer(status="do_not_know", reason="unsupported_claim")
         return Answer(
@@ -254,6 +272,7 @@ class PostgresIndex:
 
         self.model = model
         self.collection = collection
+        self._remote = embeddings if isinstance(embeddings, RemoteEmbeddings) else None
         self.store = PGVector(
             embeddings=embeddings,
             connection=connection,
@@ -262,9 +281,30 @@ class PostgresIndex:
             create_extension=False,
         )
 
-    def add(self, scope: Scope, passages: Sequence[Passage], *, shared: bool) -> None:
+    def check_router(self, router: ModelRouter) -> None:
+        if self._remote is not None and (
+            self._remote.policy is not router.policy
+            or self._remote.meter is not router.meter
+        ):
+            raise ValueError(
+                "Remote embeddings must use the installation policy and meter"
+            )
+
+    def _check_data_class(self, data_class: str) -> None:
+        if self._remote is not None and data_class != self._remote.data_class:
+            raise PolicyDenied(Denied(self._remote.config.service, "service_denied"))
+
+    def add(
+        self,
+        scope: Scope,
+        passages: Sequence[Passage],
+        *,
+        shared: bool,
+        data_class: str,
+    ) -> None:
         from hashlib import sha256
 
+        self._check_data_class(data_class)
         case = _SHARED if shared else scope.case_id
         if not shared and case == _SHARED:
             raise ValueError("Case ID is reserved")
@@ -272,6 +312,7 @@ class PostgresIndex:
             {
                 "product": scope.product_id,
                 "case": case,
+                "data_class": data_class,
                 "source_id": item.source_id,
                 "passage_id": item.passage_id,
                 "model": self.model.name,
@@ -289,11 +330,15 @@ class PostgresIndex:
             texts=[item.quote for item in passages], metadatas=metadata, ids=ids
         )
 
-    def search(self, scope: Scope, question: str, limit: int) -> list[SearchHit]:
+    def search(
+        self, scope: Scope, question: str, limit: int, *, data_class: str
+    ) -> list[SearchHit]:
+        self._check_data_class(data_class)
         visibility = {"$in": [scope.case_id, _SHARED]}
         filters = {
             "product": scope.product_id,
             "case": visibility,
+            "data_class": data_class,
             "model": self.model.name,
             "revision": self.model.revision,
         }
