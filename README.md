@@ -10,7 +10,7 @@ Shared AI capabilities that run inside a product's own Python service. Documents
 - Vismaye Kalike sends made-up Kannada audio through the Pipecat and Exotel path. Linux fixture servers stand in for the outside speech and AI services.
 - The purchase order adds fields and instructions in developer files and uses the same extraction API.
 
-Use Python 3.11 or later and install only the needed project extras. For the main Python fixture suite, use `python scripts/prove.py` inside the project environment. The suite denies non-loopback sockets and reports unavailable checks as skips. `--require-all` makes skips fail the run. The [connector register](docs/direct-connectors.md) records why each direct integration is present.
+Use Python 3.11.5 or later and install only the needed project extras. For the main Python fixture suite, use `python scripts/prove.py` inside the project environment. The suite denies non-loopback sockets and reports unavailable checks as skips. `--require-all` makes skips fail the run. The [connector register](docs/direct-connectors.md) records why each direct integration is present.
 
 Configure `AIFW_TEST_PG_DSN` for a disposable PostgreSQL database with pgvector enabled. Set `AIFW_DOCLING_ASSETS` to the staged layout and OCR model directory for the photo reader check, and set `AIFW_E5_MODEL_DIR` and `AIFW_E5_REVISION` to the local E5 snapshot for the embedding check. The base Docling reader uses its native PDF text pipeline when no model assets are provided. The voice timing checks use `AIFW_RUN_VOICE=1` in a compatible Linux runner with Pipecat and `espeak-ng`.
 

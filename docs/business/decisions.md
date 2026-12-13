@@ -177,3 +177,11 @@ Append-only. A change adds a new entry that supersedes the old one.
 - Why: The default Realtime path passed the 300 ms target in the synthetic fixture. The captain accepted the step-mode gap for continued work.
 - Affects: U06 and UAT-7.1 evidence. The focused retry, branch behavior and acceptance record retain separate measured results.
 - Status: active
+
+## BD-023 - 2026-12-13 - Raise the minimum Python version to 3.11.5
+- Decision: Require Python 3.11.5 or newer for both packages. Require a patched Soup Sieve when the document reader is installed and refresh the lockfile. Apply the approved S10 delta to the Gate A design and Gate B build plan.
+- Options: (n/a)
+- Decided by: captain (via firstmate) - "Captain approves Python 3.11.5 as the minimum version for the framework. Continue on Codex." | S10, Firstmate inbox 042
+- Why: The scratch proof removed the affected dependency and the offline scan passed.
+- Affects: Package metadata, documents extra and U02 local verification. The acceptance scenarios and Voice decision still apply.
+- Status: active
