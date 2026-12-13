@@ -28,9 +28,9 @@ class TurnClock:
 
     Voice activity marks arrive `confirm_secs` after the speech edge they
     confirm, so the caller's turn edges move back by that much. Outgoing
-    audio is placed where it was sent, on a clock that starts with the first
-    caller audio, so a quiet pause in a reply stays on the timeline even
-    when no caller audio arrives during it.
+    audio is placed where the phone transport wrote it, on a clock that
+    starts with the first caller audio, so a quiet pause in a reply stays on
+    the timeline even when no caller audio arrives during it.
     """
 
     def __init__(self, now: Callable[[], float] = monotonic) -> None:
@@ -43,29 +43,37 @@ class TurnClock:
         self._playback_end_ms = 0.0
         self._realtime: dict[str, _RealtimeItem] = {}
 
-    def hear(self, num_frames: int, sample_rate: int) -> None:
+    def begin(self) -> None:
+        """Start the call clock now, unless it has started already."""
         if self._first_heard is None:
             self._first_heard = self._now()
+
+    def hear(self, num_frames: int, sample_rate: int) -> None:
+        self.begin()
         self.heard_ms += num_frames * 1000 / sample_rate
 
-    def _sent_ms(self) -> float:
+    def call_ms(self) -> float:
         """Call time now, on the clock that starts with the first caller audio."""
         if self._first_heard is None:
             return 0.0
         return (self._now() - self._first_heard) * 1000
 
-    def played(self, num_frames: int, sample_rate: int) -> None:
+    def sent(self, num_frames: int, sample_rate: int, at_ms: float) -> None:
+        """Place reply audio that the phone socket took at call time `at_ms`.
+
+        The transport may write a frame before the previous one has played,
+        so a frame starts no earlier than the end of the audio before it.
+        """
         duration = num_frames * 1000 / sample_rate
-        sent_from = self._sent_ms() - duration
         span = self._open("assistant")
         if span is None:
-            start = max(self.heard_ms, self._playback_end_ms, sent_from)
+            start = max(self.heard_ms, self._playback_end_ms, at_ms)
             span = _Span("assistant", start)
             self._spans.append(span)
         start = (
             span.start_ms
             if span.audio_end_ms is None
-            else max(span.audio_end_ms, sent_from)
+            else max(span.audio_end_ms, at_ms)
         )
         span.audio_end_ms = start + duration
         self._playback_end_ms = span.audio_end_ms

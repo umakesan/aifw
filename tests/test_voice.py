@@ -278,25 +278,23 @@ class VoiceContractTest(unittest.TestCase):
         clock = FixtureCallAudio(16000).clock
         clock.hear(16000, 16000)
         clock.started("assistant")
-        clock.played(24000, 24000)
+        clock.sent(24000, 24000, at_ms=0)
         clock.said("assistant", "made-up reply")
         clock.stopped("assistant")
         (turn,) = clock.turns()
         self.assertEqual((turn.start_ms, turn.end_ms), (1000, 2000))
 
     def test_quiet_gaps_in_outgoing_audio_stay_on_the_timeline(self):
-        now = [0.0]
-        clock = TurnClock(now=lambda: now[0])
+        clock = FixtureCallAudio(16000).clock
         clock.hear(16000, 16000)
-        now[0] = 1.5
-        clock.played(12000, 24000)
+        clock.sent(12000, 24000, at_ms=1000)
+        # The transport writes one frame ahead; it plays after the first.
+        clock.sent(12000, 24000, at_ms=1000)
         # No caller audio arrives while the reply pauses, then resumes.
-        now[0] = 3.0
-        clock.played(12000, 24000)
+        clock.sent(12000, 24000, at_ms=2500)
         clock.said("assistant", "made-up reply")
         clock.stopped("assistant")
-        now[0] = 4.0
-        clock.played(12000, 24000)
+        clock.sent(12000, 24000, at_ms=3500)
         clock.said("assistant", "made-up second reply")
         clock.stopped("assistant")
         self.assertEqual(
@@ -375,7 +373,7 @@ class VoiceContractTest(unittest.TestCase):
                 call.clock.said("caller", CALLER)
                 call.clock.stopped("caller")
                 call.clock.started("assistant")
-                call.clock.played(19200, 24000)
+                call.clock.sent(19200, 24000, at_ms=0)
                 call.clock.said("assistant", "ಧನ್ಯವಾದಗಳು")
                 call.clock.stopped("assistant")
                 record = CallRecord(

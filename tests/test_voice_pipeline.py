@@ -15,6 +15,8 @@ from wave import open as wave_open
 
 from examples.vismaye_call import CALLER, plan
 
+REPLY = "ಇದು ಕೇವಲ ಒಂದು ಕಲ್ಪಿತ ಉತ್ತರ."
+
 
 def _speech(text: str, sample_rate: int) -> bytes:
     import audioop
@@ -42,7 +44,7 @@ def _encode(audio: bytes) -> str:
     os.getenv("AIFW_RUN_VOICE") == "1", "Requires the isolated Linux voice runner"
 )
 class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
-    async def _run(self, mode: str):
+    async def _run(self, mode: str, *, cut_off: bool = False):
         import audioop
 
         import uvicorn
@@ -67,6 +69,8 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
         speech = _speech("ನನ್ನ ಹೆಸರು ಕಿರಣ", 8000)
         more_speech = _speech("ಒಂದು ನಿಮಿಷ ದಯವಿಟ್ಟು", 8000)
         reports: list[float] = []
+        media_ms: list[float] = []
+        first_sent: list[float] = []
         cleared: list[float] = []
         results = []
         stt_events: list[str] = []
@@ -89,6 +93,15 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
                 )
 
             async def reply():
+                await send("response.created", response={"id": "r1"})
+                await send(
+                    "response.output_audio_transcript.delta",
+                    response_id="r1",
+                    item_id="assistant",
+                    output_index=0,
+                    content_index=0,
+                    delta=REPLY,
+                )
                 for offset in range(0, len(reply_audio), 960):
                     await send(
                         "response.output_audio.delta",
@@ -132,6 +145,12 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
                                         },
                                     },
                                 )
+                                if cut_off:
+                                    # A second response starts and the call
+                                    # ends before its usage arrives.
+                                    await send(
+                                        "response.created", response={"id": "r2"}
+                                    )
                         if speaking and quiet >= 10:
                             speaking = False
                             await send(
@@ -257,80 +276,107 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
             async with asyncio.timeout(20):
                 while not server.started:
                     await asyncio.sleep(0.01)
-                async with connect(address + "/phone", proxy=None) as phone_client:
 
-                    async def receive():
-                        async for message in phone_client:
-                            event = json.loads(message)
-                            if event["event"] == "media":
-                                reports.append(perf_counter())
-                            elif event["event"] == "clear":
-                                cleared.append(perf_counter())
+                # The phone runs on its own thread and event loop, so its
+                # send and receive times do not wait on the server's loop.
+                async def phone_call():
+                    async with connect(address + "/phone", proxy=None) as phone_client:
 
-                    async def send(audio: bytes):
-                        for offset in range(0, len(audio), 320):
-                            await phone_client.send(
-                                json.dumps(
-                                    {
-                                        "event": "media",
-                                        "stream_sid": "synthetic-stream",
-                                        "media": {
-                                            "payload": _encode(
-                                                audio[offset : offset + 320]
-                                            )
-                                        },
-                                    }
+                        async def receive():
+                            async for message in phone_client:
+                                event = json.loads(message)
+                                if event["event"] == "media":
+                                    reports.append(perf_counter())
+                                    # Exotel media is 8 kHz 16-bit audio.
+                                    payload = event["media"]["payload"]
+                                    media_ms.append(len(base64.b64decode(payload)) / 16)
+                                elif event["event"] == "clear":
+                                    cleared.append(perf_counter())
+
+                        async def send(audio: bytes):
+                            for offset in range(0, len(audio), 320):
+                                if not first_sent:
+                                    first_sent.append(perf_counter())
+                                await phone_client.send(
+                                    json.dumps(
+                                        {
+                                            "event": "media",
+                                            "stream_sid": "synthetic-stream",
+                                            "media": {
+                                                "payload": _encode(
+                                                    audio[offset : offset + 320]
+                                                )
+                                            },
+                                        }
+                                    )
                                 )
-                            )
-                            await asyncio.sleep(0.02)
+                                await asyncio.sleep(0.02)
 
-                    receiver = asyncio.create_task(receive())
-                    try:
-                        await asyncio.sleep(0.45)
-                        await send(speech)
-                        end_of_turn = perf_counter()
-                        for _ in range(8):
-                            await send(bytes(3200))
-                            if reports:
-                                break
-                        for _ in range(300):
-                            if reports:
-                                break
-                            await asyncio.sleep(0.01)
-                        self.assertTrue(
-                            reports,
-                            f"No reply. Sarvam events {stt_events} and {tts_events}",
-                        )
-                        self.assertGreaterEqual(reports[0], end_of_turn - 0.02)
-                        interruption = perf_counter()
-                        await send(more_speech)
-                        await asyncio.sleep(0.3)
-                        self.assertTrue(cleared, f"{mode} never cleared outgoing audio")
-                        clear = next(
-                            (event for event in cleared if event >= interruption), None
-                        )
-                        self.assertIsNotNone(
-                            clear, f"{mode} never cleared after the second turn"
-                        )
-                        self.assertLessEqual(clear - interruption, 0.3)
-                        self.assertLessEqual(max(reports), clear + 0.03)
-                        print(
-                            f"{mode}: reply begins after the turn and clears in {(clear - interruption) * 1000:.0f} ms"
-                        )
-                    finally:
-                        receiver.cancel()
-                        with contextlib.suppress(asyncio.CancelledError):
-                            await receiver
+                        receiver = asyncio.create_task(receive())
+                        try:
+                            await asyncio.sleep(0.45)
+                            await send(speech)
+                            end_of_turn = perf_counter()
+                            for _ in range(8):
+                                await send(bytes(3200))
+                                if reports:
+                                    break
+                            for _ in range(300):
+                                if reports:
+                                    break
+                                await asyncio.sleep(0.01)
+                            self.assertTrue(
+                                reports,
+                                f"No reply. Sarvam events {stt_events} and {tts_events}",
+                            )
+                            self.assertGreaterEqual(reports[0], end_of_turn - 0.02)
+                            interruption = perf_counter()
+                            await send(more_speech)
+                            await asyncio.sleep(0.3)
+                            self.assertTrue(
+                                cleared, f"{mode} never cleared outgoing audio"
+                            )
+                            clear = next(
+                                (event for event in cleared if event >= interruption),
+                                None,
+                            )
+                            self.assertIsNotNone(
+                                clear, f"{mode} never cleared after the second turn"
+                            )
+                            self.assertLessEqual(clear - interruption, 0.3)
+                            self.assertLessEqual(max(reports), clear + 0.03)
+                            print(
+                                f"{mode}: reply begins after the turn and clears in {(clear - interruption) * 1000:.0f} ms"
+                            )
+                        finally:
+                            receiver.cancel()
+                            with contextlib.suppress(asyncio.CancelledError):
+                                await receiver
+
+                await asyncio.to_thread(asyncio.run, phone_call())
                 async with asyncio.timeout(4):
                     while not results:
                         await asyncio.sleep(0.01)
                 self.assertEqual(results[0].mode, mode)
                 usage = {row.part: row for row in sink.rows}
+                assistant = next(
+                    turn for turn in results[0].turns if turn.speaker == "assistant"
+                )
+                # The reply turn sits where the phone line got its audio,
+                # within one 20 ms frame.
+                start = (reports[0] - first_sent[0]) * 1000
+                end = (max(reports) - first_sent[0]) * 1000 + media_ms[-1]
+                print(
+                    f"{mode}: reply turn {assistant.start_ms}-{assistant.end_ms} ms, "
+                    f"phone heard {start:.0f}-{end:.0f} ms"
+                )
+                self.assertAlmostEqual(assistant.start_ms, start, delta=20)
+                self.assertAlmostEqual(assistant.end_ms, end, delta=20)
                 if mode == "live":
                     row = usage["voice.live"]
                     self.assertEqual(
                         (row.input_tokens, row.output_tokens, row.cost_paise),
-                        (12, 3, 18),
+                        (None, None, None) if cut_off else (12, 3, 18),
                     )
                     caller = next(
                         turn for turn in results[0].turns if turn.speaker == "caller"
@@ -432,8 +478,130 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
         await ending.queue_frame(EndFrame())
         self.assertFalse(await drive_call(ending, 5))
 
+    async def test_pipecat_timeouts_end_the_call_as_failed(self):
+        from pipecat.frames.frames import StartFrame
+        from pipecat.pipeline.pipeline import Pipeline
+        from pipecat.pipeline.worker import PipelineWorker
+        from pipecat.processors.frame_processor import FrameProcessor
+
+        from aifw.voice.pipecat_pipeline import drive_call
+
+        class HoldsStart(FrameProcessor):
+            async def process_frame(self, frame, direction):
+                await super().process_frame(frame, direction)
+                if isinstance(frame, StartFrame):
+                    await asyncio.sleep(30)
+                await self.push_frame(frame, direction)
+
+        class HoldsSetup(FrameProcessor):
+            async def setup(self, setup):
+                await super().setup(setup)
+                await asyncio.sleep(30)
+
+        workers = {
+            "start": PipelineWorker(Pipeline([HoldsStart()]), start_timeout_secs=0.2),
+            "setup": PipelineWorker(Pipeline([HoldsSetup()]), setup_timeout_secs=0.2),
+            "idle": PipelineWorker(Pipeline([]), idle_timeout_secs=0.2),
+        }
+        for name, worker in workers.items():
+            with self.subTest(timeout=name):
+                began = perf_counter()
+                self.assertTrue(await drive_call(worker, 20))
+                self.assertLess(perf_counter() - began, 15)
+
+    async def _live_alone(self, events, *, close: bool = False):
+        """Run the Live service against a provider stand-in, then hang up."""
+        from pipecat.frames.frames import EndFrame
+        from pipecat.pipeline.pipeline import Pipeline
+        from pipecat.pipeline.worker import PipelineWorker
+        from pydantic import SecretStr
+        from websockets.asyncio.server import serve
+
+        from aifw.core.models import ModelRouter
+        from aifw.policy import DataRule, Policy, Route
+        from aifw.voice import PhoneLine, VoiceSession, VoiceSettings
+        from aifw.voice.pipecat_pipeline import _live, drive_call
+        from aifw.voice.turns import TurnClock
+
+        sent = asyncio.Event()
+
+        async def provider(ws):
+            created = {"type": "session.created", "session": {"type": "realtime"}}
+            for number, event in enumerate([created, *events]):
+                await ws.send(json.dumps({"event_id": f"synthetic-{number}", **event}))
+            sent.set()
+            if not close:
+                await ws.wait_closed()
+
+        async with serve(provider, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            route = Route(
+                service="realtime",
+                endpoint=f"ws://127.0.0.1:{port}/realtime",
+                countries={"local"},
+                keeps_data_days=0,
+            )
+            rule = DataRule(services={"realtime"}, countries={"local"}, max_keep_days=0)
+            policy = Policy({"realtime": route}, {"call_audio": rule})
+            session = VoiceSession(
+                PhoneLine(object(), "synthetic-call", "synthetic-stream", "ws://phone"),
+                plan(),
+                policy,
+                ModelRouter(policy, {}, {}),
+                VoiceSettings(realtime_key=SecretStr("fixture"), max_call_seconds=10),
+            )
+            live = _live(session, TurnClock())
+            worker = PipelineWorker(Pipeline([live]))
+
+            async def hang_up():
+                await sent.wait()
+                await asyncio.sleep(0.3)
+                await worker.queue_frame(EndFrame())
+
+            hanging = asyncio.create_task(hang_up())
+            try:
+                failed = await drive_call(worker, 10)
+            finally:
+                hanging.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await hanging
+        return failed, live.unreported
+
+    async def test_terminal_realtime_receive_failure_ends_the_call_as_failed(self):
+        error = {
+            "type": "error",
+            "error": {
+                "type": "server_error",
+                "code": "synthetic",
+                "message": "made-up",
+            },
+        }
+        self.assertEqual(await self._live_alone([]), (False, set()))
+        self.assertTrue((await self._live_alone([error]))[0])
+        self.assertTrue((await self._live_alone([], close=True))[0])
+
+    async def test_a_response_without_its_usage_report_stays_unreported(self):
+        created = {"type": "response.created", "response": {"id": "r2"}}
+        done = {
+            "type": "response.done",
+            "response": {
+                "id": "r2",
+                "status": "completed",
+                "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+            },
+        }
+        cut_off = {"type": "response.done", "response": {"id": "r2"}}
+        self.assertEqual((await self._live_alone([created]))[1], {"r2"})
+        self.assertEqual((await self._live_alone([created, cut_off]))[1], {"r2"})
+        self.assertEqual((await self._live_alone([created, done]))[1], set())
+
     async def test_realtime_turn_and_interruption(self):
         await self._run("live")
+
+    async def test_realtime_response_cut_off_by_the_call_end_settles_at_the_bound(
+        self,
+    ):
+        await self._run("live", cut_off=True)
 
     async def test_step_turn_and_interruption(self):
         await self._run("step")

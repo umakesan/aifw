@@ -389,6 +389,16 @@ class MeterTest(unittest.TestCase):
         direct = Usage("example", "test", "model", datetime.now(UTC), 1, 1, -10, "ok")
         self.assertEqual(reconcile(direct, 50), (50, "bound"))
 
+    def test_reported_counts_with_a_part_unreported_settle_at_the_bound(self):
+        sink = Mock()
+        meter = UsageMeter("example", sink, prices={"model": Price(1000, 1000, 50)})
+        with meter.measure("test", "model") as handler:
+            handler.add_tokens(12, 3)
+            handler.unreported()
+        usage = sink.finish.call_args.args[-1]
+        self.assertEqual((usage.input_tokens, usage.cost_paise), (None, None))
+        self.assertEqual(reconcile(usage, 50), (50, "bound"))
+
     def test_adapter_limits_must_fit_the_reservation(self):
         sink = Mock()
         meter = UsageMeter("example", sink, 100, {"model": Price(1000, 2000, 50)})

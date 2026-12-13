@@ -176,6 +176,10 @@ class CallUsage(UsageMetadataCallbackHandler):
         if status is None or not 400 <= status < 500 or status == 408:
             self.may_be_billed = True
 
+    def unreported(self) -> None:
+        """A billable part ended without its usage report: the cost is unknown."""
+        self._invalid = True
+
     def add_tokens(self, inputs: int, outputs: int) -> None:
         if not _count(inputs) or not _count(outputs):
             self._invalid = True

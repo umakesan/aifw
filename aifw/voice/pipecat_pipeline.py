@@ -3,7 +3,7 @@
 import asyncio
 import threading
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from typing import Any, cast
 
 from loguru import logger
@@ -32,6 +32,8 @@ from pipecat.processors.aggregators.llm_response_universal import (
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.serializers.exotel import ExotelFrameSerializer
 from pipecat.transports.websocket.fastapi import (
+    FastAPIWebsocketInputTransport,
+    FastAPIWebsocketOutputTransport,
     FastAPIWebsocketParams,
     FastAPIWebsocketTransport,
 )
@@ -111,18 +113,66 @@ class _AudioClock(FrameProcessor):
         await self.push_frame(frame, direction)
 
 
-class _PlaybackClock(FrameProcessor):
+class _TimedOutput(FastAPIWebsocketOutputTransport):
+    """Place each reply frame on the call timeline when the phone socket takes it.
+
+    `write_audio_frame` sends the frame, then sleeps to pace playback, and the
+    frame moves on only after that sleep, so a later processor sees it late.
+    The send itself can also wait, for example while the resampler starts.
+    So the position is taken in `_write_frame`, right after the send.
+    """
+
+    def __init__(self, *args, clock: TurnClock, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._clock = clock
+
+    async def _write_frame(self, frame: Frame) -> bool:
+        written = await super()._write_frame(frame)
+        if written and isinstance(frame, OutputAudioRawFrame):
+            self._clock.sent(frame.num_frames, frame.sample_rate, self._clock.call_ms())
+        return written
+
+
+class _TimedInput(FastAPIWebsocketInputTransport):
+    """Start the call clock when the phone socket delivers the first caller audio.
+
+    Reply positions are taken at the output socket, so the clock starts at the
+    input socket, before the transport's own audio queue.
+    """
+
+    def __init__(self, *args, clock: TurnClock, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._clock = clock
+
+    async def push_audio_frame(self, frame: InputAudioRawFrame):
+        self._clock.begin()
+        await super().push_audio_frame(frame)
+
+
+class _PhoneTransport(FastAPIWebsocketTransport):
+    def __init__(
+        self, websocket: Any, params: FastAPIWebsocketParams, clock: TurnClock
+    ):
+        super().__init__(websocket, params)
+        self._input = _TimedInput(
+            self, self._client, self._params, name=self._input_name, clock=clock
+        )
+        self._output = _TimedOutput(
+            self, self._client, self._params, name=self._output_name, clock=clock
+        )
+
+
+class _ReplyEnd(FrameProcessor):
     def __init__(self, clock: TurnClock):
         super().__init__()
         self.clock = clock
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
-        if direction == FrameDirection.DOWNSTREAM:
-            if isinstance(frame, OutputAudioRawFrame):
-                self.clock.played(frame.num_frames, frame.sample_rate)
-            elif isinstance(frame, BotStoppedSpeakingFrame):
-                self.clock.stopped("assistant")
+        if direction == FrameDirection.DOWNSTREAM and isinstance(
+            frame, BotStoppedSpeakingFrame
+        ):
+            self.clock.stopped("assistant")
         await self.push_frame(frame, direction)
 
 
@@ -166,6 +216,22 @@ def _live(session: VoiceSession, clock: TurnClock):
         raise ValueError("A configured Realtime key is required")
 
     class Live(OpenAIRealtimeLLMService):
+        unreported: set[str]
+        """Responses the provider started and has not yet reported usage for."""
+
+        async def _handle_evt_response_created(self, evt):
+            self.unreported.add(evt.response.id or "")
+            await super()._handle_evt_response_created(evt)
+
+        async def _handle_evt_audio_delta(self, evt):
+            self.unreported.add(evt.response_id or "")
+            await super()._handle_evt_audio_delta(evt)
+
+        async def _handle_evt_response_done(self, evt):
+            if evt.response.usage is not None:
+                self.unreported.discard(evt.response.id or "")
+            await super()._handle_evt_response_done(evt)
+
         async def _handle_evt_speech_started(self, evt):
             clock.live_started(evt.item_id, evt.audio_start_ms)
             await super()._handle_evt_speech_started(evt)
@@ -178,6 +244,15 @@ def _live(session: VoiceSession, clock: TurnClock):
             clock.live_said(evt.item_id, evt.transcript)
             await super().handle_evt_input_audio_transcription_completed(evt)
 
+        async def _receive_task_handler(self):
+            # An error event, a closed socket or a broken connection ends the
+            # receive loop for good, so the call cannot go on. Cancellation
+            # still propagates.
+            with suppress(Exception):
+                await super()._receive_task_handler()
+            if not self._disconnecting:
+                await self.push_error("realtime_receive_ended", fatal=True)
+
         async def _connect(self):
             if self._websocket is None:
                 self._websocket = await _provider_socket(
@@ -187,7 +262,7 @@ def _live(session: VoiceSession, clock: TurnClock):
                 )
                 self._receive_task = self.create_task(self._receive_task_handler())
 
-    return Live(
+    live = Live(
         api_key=key.get_secret_value(),
         base_url=endpoint,
         settings=Live.Settings(
@@ -195,6 +270,8 @@ def _live(session: VoiceSession, clock: TurnClock):
             system_instruction=f"Reply in {session.plan.language}. {session.plan.instructions}",
         ),
     )
+    live.unreported = set()
+    return live
 
 
 def _step(session: VoiceSession):
@@ -271,18 +348,33 @@ def _collect_usage(service: FrameProcessor, report: CallUsage) -> None:
 
 
 async def drive_call(worker: PipelineWorker, seconds: float) -> bool:
-    """Run the call's worker; True when the deadline or a fatal error ended it.
+    """Run the call's worker; True unless it ended cleanly before the deadline.
 
-    Pipecat's runner absorbs the cancellation that the deadline sends and
-    reports fatal errors through an event, so neither surfaces as an error
-    here. Cancellation by the caller still propagates.
+    A clean end is an EndFrame that reached the end of the pipeline with no
+    fatal error and no setup, start or idle timeout. Pipecat's runner absorbs
+    the cancellation that the deadline sends and reports errors and timeouts
+    through events, so none of them surfaces as an error here. Cancellation
+    by the caller still propagates.
     """
-    fatal = False
+    failed = False
+    ended = False
 
     @worker.event_handler("on_pipeline_error")
     async def on_error(worker, frame):
-        nonlocal fatal
-        fatal = fatal or bool(getattr(frame, "fatal", False))
+        nonlocal failed
+        failed = failed or bool(getattr(frame, "fatal", False))
+
+    async def on_timeout(worker, *frame):
+        nonlocal failed
+        failed = True
+
+    for event in ("on_setup_timeout", "on_pipeline_timeout", "on_idle_timeout"):
+        worker.add_event_handler(event, on_timeout)
+
+    @worker.event_handler("on_pipeline_finished")
+    async def on_finished(worker, frame):
+        nonlocal ended
+        ended = ended or isinstance(frame, EndFrame)
 
     deadline = asyncio.timeout(seconds)
     try:
@@ -296,7 +388,7 @@ async def drive_call(worker: PipelineWorker, seconds: float) -> bool:
     task = asyncio.current_task()
     if task is not None and task.cancelling() and not deadline.expired():
         raise asyncio.CancelledError
-    return deadline.expired() or fatal
+    return deadline.expired() or failed or not ended
 
 
 async def run_call(session: VoiceSession, usage: Mapping[str, CallUsage]) -> CallRecord:
@@ -312,17 +404,19 @@ async def _run_call(
     def authorize_phone() -> None:
         session.policy.authorize(line.service, "call_audio", line.peer_endpoint)
 
-    transport = FastAPIWebsocketTransport(
+    clock = TurnClock()
+    transport = _PhoneTransport(
         cast(Any, _CheckedSocket(line.websocket, authorize_phone)),
         FastAPIWebsocketParams(
             audio_in_enabled=True,
             audio_out_enabled=True,
             serializer=ExotelFrameSerializer(line.stream_id, call_sid=line.session_id),
         ),
+        clock,
     )
     context = LLMContext()
-    clock = TurnClock()
     heard = _AudioClock(clock)
+    live = None
     if session.settings.mode == "live":
         aggregators = LLMContextAggregatorPair(context, realtime_service_mode=True)
         live = _live(session, clock)
@@ -367,7 +461,7 @@ async def _run_call(
         [
             *processors,
             transport.output(),
-            _PlaybackClock(clock),
+            _ReplyEnd(clock),
             aggregators.assistant(),
         ]
     )
@@ -396,6 +490,8 @@ async def _run_call(
         await worker.queue_frame(EndFrame())
 
     failed = await drive_call(worker, session.settings.max_call_seconds)
+    if live is not None and live.unreported and usage:
+        usage["voice.live"].unreported()
     return CallRecord(
         session_id=line.session_id,
         mode=session.settings.mode,
