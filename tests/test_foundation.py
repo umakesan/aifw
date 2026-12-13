@@ -1,15 +1,23 @@
 import unittest
+from pathlib import Path
 
 import httpx
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, SecretStr, ValidationError
 
 from aifw.core.contracts import Box, Field, PageQuote, from_legacy, to_legacy
 from aifw.core.models import ModelRoute, ModelRouter, Selection
 from aifw.core.proofs import check_proof, complete_span, value_matches
 from aifw.core.review import ReviewRule, review_mark
+from aifw.core.settings import load_installation
 from aifw.extraction import Evidence, ExtractedField
-from aifw.policy import DataRule, GuardedTransport, Policy, PolicyDenied, Route
+from aifw.policy import GuardedTransport, Policy, PolicyDenied
 from examples.replay import replay_router
+
+SETTINGS = Path(__file__).resolve().parents[1] / "examples" / "settings"
+KEYS = {
+    "GEMINI_API_KEY": SecretStr("made-up"),
+    "ANTHROPIC_API_KEY": SecretStr("made-up"),
+}
 
 
 class FixtureAnswer(BaseModel):
@@ -47,37 +55,29 @@ class FoundationTest(unittest.TestCase):
             review_mark("synthetic", ReviewRule(mode="all"), 0).reasons, ("review_all",)
         )
 
-    def test_country_policy_and_wrong_endpoint_deliver_zero_bytes(self):
+    def test_uat_10_1_india_to_us_is_a_settings_change(self):
+        send = "https://synthetic-claude.invalid/v1/messages"
         requests = []
-        endpoint = "https://reader.invalid/api/v1"
         stand_in = httpx.MockTransport(
             lambda request: requests.append(request.content) or httpx.Response(200)
         )
-        route = Route(
-            service="reader", endpoint=endpoint, countries={"US"}, keeps_data_days=0
-        )
-        for allowed_country, expected_count in (("IN", 0), ("US", 1)):
-            policy = Policy(
-                {"reader": route},
-                {
-                    "invoice": DataRule(
-                        services={"reader"},
-                        countries={allowed_country},
-                        max_keep_days=0,
-                    )
-                },
-            )
-            with httpx.Client(
-                transport=GuardedTransport(policy, "reader", "invoice", stand_in)
-            ) as client:
-                with self.assertRaises(PolicyDenied):
-                    client.post("https://other.invalid/api/v1", content="made-up")
-                if expected_count:
-                    client.post(endpoint + "/read", content="made-up")
-                else:
+        for name, delivered in (("india.toml", 0), ("us.toml", 1)):
+            with self.subTest(settings=name):
+                requests.clear()
+                policy = load_installation(SETTINGS / name, secrets=KEYS).policy
+                guard = GuardedTransport(policy, "claude", "bank_statement", stand_in)
+                with httpx.Client(transport=guard) as client:
                     with self.assertRaises(PolicyDenied):
-                        client.post(endpoint + "/read", content="made-up")
-            self.assertEqual(len(requests), expected_count)
+                        client.post("https://other.invalid/v1", content="made-up")
+                    if delivered:
+                        client.post(send, content="made-up statement")
+                    else:
+                        with self.assertRaises(PolicyDenied) as denial:
+                            client.post(send, content="made-up statement")
+                        self.assertEqual(
+                            denial.exception.denial.reason, "country_denied"
+                        )
+                self.assertEqual(len(requests), delivered)
 
     def test_unknown_route_is_denied_before_loading_provider(self):
         model = ModelRoute(provider="openai", service="not_configured", model="made-up")

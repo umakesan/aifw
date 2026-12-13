@@ -18,4 +18,6 @@ For the TypeScript proof, start the example service on loopback and run the gene
 
 Prepare any dependencies and model weights separately from the tests. The examples use made-up records and audio and contact no paid providers. Live routes require product-owned configuration and explicit policy settings.
 
+A product loads its installation from one TOML settings file with `aifw.core.settings.load_installation`. The file holds the data rules, service routes, model choices, prices, monthly limit, reader choice and voice settings. It names each secret, and the product passes the values in. `examples/settings/india.toml` and `examples/settings/us.toml` show that moving from India to the US changes only rules and routes.
+
 The pre-check-in dependency scan reads the local OSV database and checks both the Python and TypeScript lockfiles. Stage the public database separately with `osv-scanner scan source --offline --offline-vulnerabilities --download-offline-databases -L uv.lock -L clients/typescript/package-lock.json`. Set `OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY` to a task-local cache when running in an isolated checkout.

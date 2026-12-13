@@ -1,0 +1,50 @@
+# Made-up Banking installation in India. The endpoints do not exist.
+# Secrets are named here and supplied by the product, never written in this file.
+
+product = "synthetic-bank"
+reader = "docling"
+month_limit_paise = 50000
+
+[rules.bank_statement]
+services = ["gemini", "claude"]
+countries = ["IN", "local"]
+max_keep_days = 0
+
+[routes.gemini]
+service = "gemini"
+endpoint = "https://asia-south1.synthetic-gemini.invalid/v1beta"
+countries = ["IN"]
+keeps_data_days = 0
+
+[routes.claude]
+service = "claude"
+endpoint = "https://synthetic-claude.invalid/v1"
+countries = ["US"]
+keeps_data_days = 0
+
+[models.statement-reader]
+provider = "google_genai"
+service = "gemini"
+model = "gemini-synthetic-flash"
+key_name = "GEMINI_API_KEY"
+
+[models.statement-backup]
+provider = "anthropic"
+service = "claude"
+model = "claude-synthetic"
+key_name = "ANTHROPIC_API_KEY"
+
+[purposes."documents.extract"]
+primary = "statement-reader"
+fallbacks = ["statement-backup"]
+attempts = 2
+
+[prices.gemini]
+input_paise_per_thousand = 0
+output_paise_per_thousand = 0
+upper_paise = 100
+
+[prices.claude]
+input_paise_per_thousand = 0
+output_paise_per_thousand = 0
+upper_paise = 100

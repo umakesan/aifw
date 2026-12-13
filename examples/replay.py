@@ -1,5 +1,6 @@
 """Replay a synthetic structured AI response through LangChain's parser."""
 
+from collections.abc import Callable
 from typing import Any
 
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
@@ -15,27 +16,30 @@ class RecordedChat(GenericFakeChatModel):
         return self.bind(tools=tools, **kwargs)
 
 
+def recorded(
+    schema: type[BaseModel], fields: dict[str, Any]
+) -> Callable[[], RecordedChat]:
+    def build() -> RecordedChat:
+        message = AIMessage(
+            content="",
+            tool_calls=[
+                {"name": schema.__name__, "args": fields, "id": "synthetic-fixture"}
+            ],
+        )
+        return RecordedChat(messages=iter([message]))
+
+    return build
+
+
 def replay_router(
     recordings: dict[str, tuple[type[BaseModel], dict[str, Any]]],
 ) -> ModelRouter:
-    def factory(schema: type[BaseModel], fields: dict[str, Any]):
-        def build() -> RecordedChat:
-            message = AIMessage(
-                content="",
-                tool_calls=[
-                    {"name": schema.__name__, "args": fields, "id": "synthetic-fixture"}
-                ],
-            )
-            return RecordedChat(messages=iter([message]))
-
-        return build
-
     return ModelRouter(
         Policy({}, {}),
         {},
         {name: Selection(name) for name in recordings},
-        {
-            name: factory(schema, fields)
+        replay={
+            name: recorded(schema, fields)
             for name, (schema, fields) in recordings.items()
         },
     )

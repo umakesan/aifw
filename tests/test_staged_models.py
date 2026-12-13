@@ -4,10 +4,11 @@ import os
 import unittest
 from math import fsum
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from aifw.core.contracts import Scope
+from aifw.core.settings import Installation, load_installation
 from aifw.documents.readers import DoclingReader
-from aifw.documents.settings import ReaderSettings
 from aifw.vision import ScopedAssets, clean_image, inspect
 from examples.doctornet_guide import ENGLISH, TAMIL
 from examples.retailsync_invoice import (
@@ -20,6 +21,13 @@ from examples.retailsync_invoice import (
 DOCLING_ASSETS = os.getenv("AIFW_DOCLING_ASSETS")
 E5_ASSETS = os.getenv("AIFW_E5_MODEL_DIR")
 E5_REVISION = os.getenv("AIFW_E5_REVISION")
+
+
+def retailsync(reader: str) -> Installation:
+    with TemporaryDirectory() as folder:
+        path = Path(folder) / "retailsync.toml"
+        path.write_text(f'product = "retailsync"\nreader = "{reader}"\n')
+        return load_installation(path, secrets={})
 
 
 class StagedModelsTest(unittest.TestCase):
@@ -42,7 +50,7 @@ class StagedModelsTest(unittest.TestCase):
             scope,
             assets,
             invoice_type(),
-            ReaderSettings(reader="datalab").select(readers),
+            retailsync("datalab").reader(readers),
             invoice_models(),
         )
         safe_photo = SourceRef(
@@ -68,7 +76,7 @@ class StagedModelsTest(unittest.TestCase):
             scope,
             assets,
             invoice_type(),
-            ReaderSettings().select(readers),
+            retailsync("docling").reader(readers),
             replay_router({"vision.extract": (Candidates, {"fields": fields})}),
         )
         self.assertEqual(first.data, second.data)

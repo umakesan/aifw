@@ -3,6 +3,7 @@
 from collections.abc import Callable, Mapping
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import TypedDict
 
 import httpx
@@ -162,13 +163,13 @@ class ModelRouter:
         policy: Policy,
         models: Mapping[str, ModelRoute],
         purposes: Mapping[str, Selection],
-        fixtures: Mapping[str, Callable[[], BaseChatModel]] | None = None,
+        replay: Mapping[str, Callable[[], BaseChatModel]] | None = None,
         meter: UsageMeter | None = None,
     ):
         self.policy = policy
-        self.models = dict(models)
-        self.purposes = dict(purposes)
-        self.fixtures = dict(fixtures or {})
+        self.models = MappingProxyType(dict(models))
+        self.purposes = MappingProxyType(dict(purposes))
+        self.replay = MappingProxyType(dict(replay or {}))
         self.meter = meter
 
     def _clients(
@@ -201,8 +202,8 @@ class ModelRouter:
 
     @contextmanager
     def _chat(self, name: str, data_class: str):
-        if name in self.fixtures:
-            yield self.fixtures[name]()
+        if name in self.replay:
+            yield self.replay[name]()
             return
         config, endpoint, sync, async_, transport = self._clients(name, data_class)
         with sync:
@@ -210,8 +211,8 @@ class ModelRouter:
 
     @asynccontextmanager
     async def _achat(self, name: str, data_class: str):
-        if name in self.fixtures:
-            yield self.fixtures[name]()
+        if name in self.replay:
+            yield self.replay[name]()
             return
         config, endpoint, sync, async_, transport = self._clients(name, data_class)
         with sync:
