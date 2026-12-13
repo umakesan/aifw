@@ -189,6 +189,60 @@ class StructuredStreamTest(unittest.TestCase):
             list(bad.stream("fixture"))
 
 
+class SecondRoundBoundaryTest(unittest.TestCase):
+    def test_sdk_decoding_errors_are_content_free_and_config_errors_are_not_hidden(
+        self,
+    ):
+        class Broken(GenericFakeChatModel):
+            def bind_tools(self, tools, **kwargs):
+                return self.bind(tools=tools, **kwargs)
+
+            def _generate(self, *args, **kwargs):
+                raise ValueError(MARKER)
+
+        router = with_replay({"documents.extract": lambda: Broken(messages=iter([]))})
+        with self.assertRaises(ModelOutputInvalid) as failure:
+            router.structured("documents.extract", "invoice", Answer).invoke("x")
+        self.assertNotIn(MARKER, repr(failure.exception))
+        self.assertIsNone(failure.exception.__context__)
+
+        policy = replay_router({}).policy
+        route = ModelRoute("cloudflare", "replay", "synthetic", SecretStr("fixture"))
+        misconfigured = ModelRouter(
+            policy, {"r": route}, {"knowledge.support": Selection("r")}
+        )
+        check = ModelSupportCheck(misconfigured, data_class="invoice")
+        claim = Claim(sentence="made-up", passage_id="guide:1", quote="made-up")
+        excerpt = Passage(source_id="guide", passage_id="guide:1", quote="made-up")
+        with self.assertRaises(ValueError) as raised:
+            check.supported("question", claim, excerpt)
+        self.assertNotIsInstance(raised.exception, ModelOutputInvalid)
+
+    def test_model_bound_callbacks_see_nothing(self):
+        recorder = Recorder()
+
+        def build():
+            model = GenericFakeChatModel(messages=iter([AIMessage(content=MARKER)]))
+            model.callbacks = [recorder]
+            return model
+
+        router = with_replay({"documents.extract": build})
+        list(router.chat_model("documents.extract", "invoice").stream(MARKER))
+        self.assertEqual([seen for seen in recorder.seen if MARKER in seen], [])
+
+    def test_only_text_and_inline_media_blocks_are_admitted(self):
+        router = replay_router({"documents.extract": (Answer, {"answer": "seen"})})
+        for block in (
+            {"type": "file", "file_id": "file-synthetic"},
+            {"type": "image", "source_type": "id", "id": "file-synthetic"},
+            {"type": "input_audio", "input_audio": {"url": "s3://bucket/a"}},
+        ):
+            with self.subTest(block=block), self.assertRaises(PolicyDenied):
+                router.structured("documents.extract", "invoice", Answer).invoke(
+                    [("user", [{"type": "text", "text": "Read it"}, block])]
+                )
+
+
 class RemoteMediaTest(unittest.TestCase):
     def media(self, url: str):
         return [

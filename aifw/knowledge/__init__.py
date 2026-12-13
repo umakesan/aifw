@@ -112,9 +112,8 @@ class ModelSupportCheck:
             output = self.router.structured(
                 self.purpose, self.data_class, SupportVerdict
             ).invoke(messages)
-        except ValueError:
-            # A malformed or refused verdict, including the content-free
-            # ModelOutputInvalid. Policy and budget denials are not ValueErrors.
+        except ModelOutputInvalid:
+            # A malformed or refused verdict is not support.
             return False
         return isinstance(output, SupportVerdict) and output.supported
 

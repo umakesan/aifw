@@ -298,28 +298,39 @@ def _messages(payload) -> list[BaseMessage]:
     return convert_to_messages(payload)
 
 
-_MEDIA_KEYS = ("url", "image_url", "file_url", "file_uri", "uri")
+def _inline(value: object) -> bool:
+    if isinstance(value, Mapping):
+        value = value.get("url")
+    return isinstance(value, str) and value.startswith("data:")
 
 
-def _remote_reference(block: object) -> bool:
-    """A content block whose media the provider adapter would fetch itself."""
+_REFERENCE_KEYS = ("url", "id", "file_id", "file_url", "file_uri", "uri")
+
+
+def _admitted(block: object) -> bool:
+    """Text, or media carried inline in the message; nothing a provider fetches."""
+    if isinstance(block, str):
+        return True
     if not isinstance(block, Mapping):
         return False
-    if block.get("source_type") == "url":
+    kind = block.get("type")
+    if kind == "text":
         return True
-    for key in _MEDIA_KEYS:
-        value = block.get(key)
-        if isinstance(value, Mapping):
-            value = value.get("url")
-        if isinstance(value, str) and not value.startswith("data:"):
-            return True
+    if kind == "image_url":
+        return _inline(block.get("image_url"))
+    if kind == "image":
+        return (
+            block.get("source_type", "base64") == "base64"
+            and isinstance(block.get("base64", block.get("data")), str)
+            and not any(key in block for key in _REFERENCE_KEYS)
+        )
     return False
 
 
 def _refuse_remote_media(messages: list[BaseMessage], service: str) -> None:
     for message in messages:
-        if isinstance(message.content, list) and any(
-            _remote_reference(block) for block in message.content
+        if isinstance(message.content, list) and not all(
+            map(_admitted, message.content)
         ):
             raise PolicyDenied(Denied(service, "external_media"))
 
@@ -404,7 +415,8 @@ def _sealed_context() -> Context:
 
 
 def _uncached(model: BaseChatModel) -> BaseChatModel:
-    return model if model.cache is False else model.model_copy(update={"cache": False})
+    """No cache and no callbacks bound to the model itself."""
+    return model.model_copy(update={"cache": False, "callbacks": None})
 
 
 def _decoded(result: object, schema: type[BaseModel]) -> BaseModel:
@@ -466,7 +478,8 @@ class _SealedCall(Runnable[Any, Any]):
                 result = model.with_structured_output(
                     self.schema, include_raw=True
                 ).invoke(payload, _inner_config(usage))
-            except ModelRefusalError:
+            except (ModelRefusalError, ValueError):
+                # SDK decoding errors can carry the response; keep only the fact.
                 refused = True
             if refused:
                 raise ModelOutputInvalid()
@@ -482,14 +495,14 @@ class _SealedCall(Runnable[Any, Any]):
                 result = await model.with_structured_output(
                     self.schema, include_raw=True
                 ).ainvoke(payload, _inner_config(usage))
-            except ModelRefusalError:
+            except (ModelRefusalError, ValueError):
                 refused = True
             if refused:
                 raise ModelOutputInvalid()
             return _decoded(result, self.schema)
 
     def _invoke(self, payload):
-        payload = self._payload(payload)
+        payload = _messages(self._payload(payload))
         with tracing_context(enabled=False):
             for attempt, name in enumerate(self.names):
                 try:
@@ -502,7 +515,7 @@ class _SealedCall(Runnable[Any, Any]):
         raise AssertionError("unreachable")
 
     async def _ainvoke(self, payload):
-        payload = self._payload(payload)
+        payload = _messages(self._payload(payload))
         with tracing_context(enabled=False):
             for attempt, name in enumerate(self.names):
                 try:
@@ -515,7 +528,7 @@ class _SealedCall(Runnable[Any, Any]):
         raise AssertionError("unreachable")
 
     def _stream(self, payload) -> Generator[Any, None, None]:
-        payload = self._payload(payload)
+        payload = _messages(self._payload(payload))
         with tracing_context(enabled=False):
             for attempt, name in enumerate(self.names):
                 started = False
@@ -534,7 +547,7 @@ class _SealedCall(Runnable[Any, Any]):
                 time.sleep(delay)
 
     async def _astream(self, payload) -> AsyncGenerator[Any, None]:
-        payload = self._payload(payload)
+        payload = _messages(self._payload(payload))
         with tracing_context(enabled=False):
             for attempt, name in enumerate(self.names):
                 started = False
