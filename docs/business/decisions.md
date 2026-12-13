@@ -169,3 +169,11 @@ Append-only. A change adds a new entry that supersedes the old one.
 - Why: The plan orders dependencies and maps all 25 agreed scenarios to local checks with made-up data.
 - Affects: Units U01–U10, pre-check-in setup and acceptance proof
 - Status: active
+
+## BD-022 - 2026-12-13 - Accept the measured Sarvam step-mode limitation
+- Decision: Continue the plan with the recorded experimental 549.826 ms step-mode result accepted as a known limitation. Keep GPT Live as the default. The candidate patch stays in evidence. Retain the unpatched branch timing gap for acceptance review.
+- Options: (n/a)
+- Decided by: captain (via firstmate) - "Captain chose option a: accept the 550 ms Sarvam step-mode result as a known limit of step mode and continue the plan. GPT Live stays the default live mode and passes the 300 ms target. Record the limit and the evidence at checkpoint 88fd104, and do not apply the candidate patch." | S14, Firstmate inbox 041; retry checkpoint 88fd104
+- Why: The default Realtime path passed the 300 ms target in the synthetic fixture. The captain accepted the step-mode gap for continued work.
+- Affects: U06 and UAT-7.1 evidence. The focused retry, branch behavior and acceptance record retain separate measured results.
+- Status: active
