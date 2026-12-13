@@ -14,6 +14,7 @@ from aifw.core.contracts import (
     PageQuote,
     Passage,
     Proof,
+    RawItem,
 )
 
 
@@ -75,17 +76,45 @@ def complete_span(value: str, quote: str) -> bool:
     return False
 
 
+def at_item(reason: str, index: int) -> str:
+    """Name the list item that made a whole list field unreadable."""
+    return f"{reason}: item {index}"
+
+
+def _failure(
+    raw: RawItem | None, proofs: Sequence[Proof], located: Sequence[Proof]
+) -> str | None:
+    if not all(_located(proof, located) for proof in proofs):
+        return "proof_failed"
+    spans = [] if raw is None else [raw] if isinstance(raw, str) else [*raw.values()]
+    if not spans or not all(
+        complete_span(span, proof.quote) for span in spans for proof in proofs
+    ):
+        return "value_not_in_quote"
+    return None
+
+
+def _field_failure(field: Field[Any], located: Sequence[Proof]) -> str | None:
+    if not isinstance(field.raw, tuple):
+        return _failure(field.raw, field.proofs, located)
+    for index, (raw, proof) in enumerate(zip(field.raw, field.proofs, strict=True)):
+        if (reason := _failure(raw, (proof,), located)) is not None:
+            return at_item(reason, index)
+    return None
+
+
 def check_proofs(
     fields: Mapping[str, Field[Any]], located: Sequence[Proof]
 ) -> ProofReport:
-    """Each found field's proofs must sit in located text and quote its raw value."""
+    """Each found field's proofs must sit in located text and quote its raw words.
+
+    A list field is checked item by item: each item's words against the proof
+    at the same index. The first failing item fails the whole field.
+    """
     found = {name: field for name, field in fields.items() if field.status == "found"}
-    failed: dict[str, str] = {}
-    for name, field in found.items():
-        if not all(_located(proof, located) for proof in field.proofs):
-            failed[name] = "proof_failed"
-        elif field.raw is None or not all(
-            complete_span(field.raw, proof.quote) for proof in field.proofs
-        ):
-            failed[name] = "value_not_in_quote"
+    failed = {
+        name: reason
+        for name, field in found.items()
+        if (reason := _field_failure(field, located)) is not None
+    }
     return ProofReport(checked=len(found), failed=failed)

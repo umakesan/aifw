@@ -1,6 +1,6 @@
 """Typed results and the source locations that support them."""
 
-from typing import Annotated, Generic, Literal, TypeAlias, TypeVar
+from typing import Annotated, Any, Generic, Literal, TypeAlias, TypeVar
 
 from pydantic import (
     AfterValidator,
@@ -89,17 +89,31 @@ Proof: TypeAlias = Annotated[
 ]
 
 
+RawItem: TypeAlias = str | dict[str, str]
+
+
 class Field(Contract, Generic[T]):
+    """A value, the exact source words it came from, and where they are.
+
+    For a single value `raw` is one span. For a list field `raw` holds one
+    entry per item in the order of `proofs`: a span, or for a row model one
+    span per row property.
+    """
+
     value: T | None = None
-    raw: str | None = None
+    raw: str | tuple[RawItem, ...] | None = None
     status: Literal["found", "cannot_read"]
     proofs: tuple[Proof, ...] = ()
     reason: str | None = None
 
     @model_validator(mode="after")
     def evidence_required(self) -> "Field[T]":
-        if self.status == "found" and (self.value is None or not self.proofs):
-            raise ValueError("Found values require proof")
+        if self.status == "found" and (
+            self.value is None or self.raw is None or not self.proofs
+        ):
+            raise ValueError("Found values require their source words and proof")
+        if isinstance(self.raw, tuple) and len(self.raw) != len(self.proofs):
+            raise ValueError("A list value needs one proof per item")
         if self.status == "cannot_read" and (
             self.value is not None or self.raw is not None or self.proofs
         ):
@@ -126,15 +140,16 @@ def from_legacy(field: ExtractedField) -> Field[str]:
     )
 
 
-def to_legacy(field: Field[str]) -> ExtractedField:
+def to_legacy(field: Field[Any]) -> ExtractedField:
+    """Return the words on the page, not the normalized value."""
     if (
         field.status != "found"
-        or field.value is None
+        or not isinstance(field.raw, str)
         or len(field.proofs) != 1
         or not isinstance(field.proofs[0], PageQuote)
     ):
         raise ValueError("Expected a found string with one page quote")
     source = field.proofs[0]
     return ExtractedField(
-        field.value, Evidence(source.document_id, source.page, source.quote)
+        field.raw, Evidence(source.document_id, source.page, source.quote)
     )
