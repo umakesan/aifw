@@ -260,8 +260,33 @@ class Knowledge:
         )
 
 
+_PUBLISH = """
+WITH unit AS (
+    SELECT e.id FROM langchain_pg_embedding e
+    JOIN langchain_pg_collection c ON e.collection_id = c.uuid
+    WHERE c.name = :collection
+      AND e.cmetadata->>'product' = :product
+      AND e.cmetadata->>'source_id' = :source
+), retired AS (
+    DELETE FROM langchain_pg_embedding
+    WHERE id IN (SELECT id FROM unit)
+      AND cmetadata->>'generation' IS DISTINCT FROM :generation
+)
+UPDATE langchain_pg_embedding
+SET cmetadata = jsonb_set(cmetadata, '{state}', '"active"')
+WHERE id IN (SELECT id FROM unit) AND cmetadata->>'generation' = :generation
+"""
+
+
 class PostgresIndex:
-    """Use LangChain's pgvector connector with product and case filters."""
+    """Use LangChain's pgvector connector with product and case filters.
+
+    Publishing a source writes a complete generation, then in one transaction
+    retires every other generation of that source in the product and makes
+    the new one active. Search sees active passages only. The collection
+    keeps the embedding model and revision it was built with, and refuses
+    any other before embedding a query.
+    """
 
     def __init__(
         self,
@@ -281,6 +306,7 @@ class PostgresIndex:
             embeddings=embeddings,
             connection=connection,
             collection_name=collection,
+            collection_metadata={"model": model.name, "revision": model.revision},
             embedding_length=embedding_length,
             create_extension=False,
         )
@@ -294,9 +320,16 @@ class PostgresIndex:
                 "Remote embeddings must use the installation policy and meter"
             )
 
-    def _check_data_class(self, data_class: str) -> None:
+    def _check(self, data_class: str) -> None:
         if self._remote is not None and data_class != self._remote.data_class:
             raise PolicyDenied(Denied(self._remote.config.service, "service_denied"))
+        with self.store.session_maker() as session:
+            collection = self.store.get_collection(session)
+            stored = dict(collection.cmetadata or {}) if collection else {}
+        if stored != {"model": self.model.name, "revision": self.model.revision}:
+            raise ValueError(
+                "Index must be rebuilt with the configured embedding model revision"
+            )
 
     def add(
         self,
@@ -306,12 +339,34 @@ class PostgresIndex:
         shared: bool,
         data_class: str,
     ) -> None:
+        """Publish one source's passages, replacing its earlier publication."""
         from hashlib import sha256
 
-        self._check_data_class(data_class)
+        from sqlalchemy import text
+
+        self._check(data_class)
+        sources = {item.source_id for item in passages}
+        if len(sources) != 1:
+            raise ValueError("Publish the passages of exactly one source")
+        (source,) = sources
         case = _SHARED if shared else scope.case_id
         if not shared and case == _SHARED:
             raise ValueError("Case ID is reserved")
+        generation = sha256(
+            json.dumps(
+                [
+                    self.collection,
+                    scope.product_id,
+                    source,
+                    case,
+                    data_class,
+                    self.model.name,
+                    self.model.revision,
+                    [[item.passage_id, item.quote] for item in passages],
+                ],
+                ensure_ascii=False,
+            ).encode()
+        ).hexdigest()
         metadata = [
             {
                 "product": scope.product_id,
@@ -321,23 +376,35 @@ class PostgresIndex:
                 "passage_id": item.passage_id,
                 "model": self.model.name,
                 "revision": self.model.revision,
+                "generation": generation,
+                "state": "pending",
             }
             for item in passages
         ]
         ids = [
             sha256(
-                json.dumps([self.collection, record], sort_keys=True).encode()
+                json.dumps([self.collection, generation, item.passage_id]).encode()
             ).hexdigest()
-            for record in metadata
+            for item in passages
         ]
         self.store.add_texts(
             texts=[item.quote for item in passages], metadatas=metadata, ids=ids
         )
+        with self.store.session_maker() as session, session.begin():
+            session.execute(
+                text(_PUBLISH),
+                {
+                    "collection": self.collection,
+                    "product": scope.product_id,
+                    "source": source,
+                    "generation": generation,
+                },
+            )
 
     def search(
         self, scope: Scope, question: str, limit: int, *, data_class: str
     ) -> list[SearchHit]:
-        self._check_data_class(data_class)
+        self._check(data_class)
         visibility = {"$in": [scope.case_id, _SHARED]}
         filters = {
             "product": scope.product_id,
@@ -345,6 +412,7 @@ class PostgresIndex:
             "data_class": data_class,
             "model": self.model.name,
             "revision": self.model.revision,
+            "state": "active",
         }
         hits = self.store.similarity_search_with_score(
             question, k=limit, filter=filters

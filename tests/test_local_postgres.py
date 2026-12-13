@@ -544,6 +544,79 @@ class LocalPostgresTest(unittest.TestCase):
                 self.assertIsNone(failure.exception.__context__)
                 self.assertNoContentInCheckpoints((job_id,), STATEMENT_CONTENT)
 
+    def test_republishing_retires_old_passages_and_visibility(self):
+        collection = "guide-" + uuid4().hex
+        knowledge = guide_knowledge(collection)
+        appendix = "Old appendix. " + "Withdrawn appendix line. " * 40
+        other_case = Scope(product_id="doctornet", case_id="other")
+
+        def publish(text: str, *, shared: bool) -> None:
+            knowledge.add_source(
+                SourceRef(
+                    "volunteer-guide-en", "text/plain", "knowledge", text.encode()
+                ),
+                ApprovedSource(approved_by="fixture-owner", shared=shared),
+                GUIDE_SCOPE,
+                FixtureGuideReader(),
+            )
+
+        def quotes(scope: Scope, question: str) -> list[str]:
+            return [
+                hit.passage.quote
+                for hit in knowledge.index.search(
+                    scope, question, 10, data_class="knowledge"
+                )
+            ]
+
+        publish(ENGLISH + "\n" + appendix, shared=True)
+        self.assertTrue(any("appendix" in quote for quote in quotes(GUIDE_SCOPE, "x")))
+        publish(ENGLISH, shared=True)
+        self.assertEqual(quotes(GUIDE_SCOPE, "x"), [ENGLISH])
+        self.assertEqual(quotes(other_case, "x"), [ENGLISH])
+        publish(ENGLISH, shared=False)
+        self.assertEqual(quotes(GUIDE_SCOPE, "x"), [ENGLISH])
+        self.assertEqual(quotes(other_case, "x"), [])
+
+    def test_index_refuses_a_changed_embedding_revision_before_embedding(self):
+        from langchain_core.embeddings import Embeddings
+
+        class Counted(Embeddings):
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def embed_documents(self, texts):
+                self.calls += len(texts)
+                return FixtureGuideEmbeddings().embed_documents(texts)
+
+            def embed_query(self, text):
+                self.calls += 1
+                return FixtureGuideEmbeddings().embed_query(text)
+
+        collection = "guide-" + uuid4().hex
+        first = IndexModel("synthetic-e5", "fixture-v1")
+        index = PostgresIndex(
+            _index_url(),
+            collection,
+            FixtureGuideEmbeddings(),
+            first,
+            embedding_length=3,
+        )
+        Knowledge(index, first, guide_model(ENGLISH)).add_source(
+            guide_sources()[0].source,
+            ApprovedSource(approved_by="fixture-owner", shared=True),
+            GUIDE_SCOPE,
+            FixtureGuideReader(),
+        )
+        changed = IndexModel("synthetic-e5", "fixture-v2")
+        counted = Counted()
+        reopened = PostgresIndex(
+            _index_url(), collection, counted, changed, embedding_length=3
+        )
+        knowledge = Knowledge(reopened, changed, guide_model(ENGLISH))
+        with self.assertRaisesRegex(ValueError, "rebuilt"):
+            knowledge.ask(GUIDE_SCOPE, "How do I add a case update?")
+        self.assertEqual(counted.calls, 0)
+
     def test_reindex_job_restart_adds_each_source_once(self):
         from aifw_langgraph import checkpointer, reindex_job, run_job
         from psycopg import connect
