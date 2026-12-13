@@ -336,13 +336,7 @@ class DatalabReader:
         )
         key = conversion_key(source)
         link: str | None = None
-        if self.conversions is not None:
-            claim = self.conversions.begin_conversion(key)
-            if not claim.new and claim.link is None:
-                # An earlier submission may have been accepted: never pay twice.
-                raise ReaderError("Datalab conversion outcome unknown")
-            link = claim.link
-        accepted = link is not None
+        accepted = False
         metered = (
             nullcontext()
             if self.meter is None
@@ -364,7 +358,17 @@ class DatalabReader:
                     headers=headers,
                 ) as client,
             ):
+                # Claimed only once the spending cap has reserved the call, so
+                # a refusal leaves no claim behind.
+                if self.conversions is not None:
+                    claim = self.conversions.begin_conversion(key)
+                    if not claim.new and claim.link is None:
+                        # An earlier submission may have been accepted.
+                        raise _Unknown()
+                    link = claim.link
+                    accepted = link is not None
                 result: Any = None
+                inline = False
                 if link is None:
                     result = self._submit(
                         client, route.endpoint, source, file_name, key
@@ -377,12 +381,15 @@ class DatalabReader:
                         accepted = True
                         if self.conversions is not None:
                             self.conversions.record_conversion(key, link)
-                    elif self.conversions is not None:
-                        # Finished inline: no conversion is left to poll.
-                        self.conversions.forget_conversion(key)
+                    else:
+                        inline = True
                 if link is not None:
                     result = self._poll(client, link, deadline)
-                return datalab_locations(source, result)
+                locations = datalab_locations(source, result)
+                if inline and self.conversions is not None:
+                    # Finished inline and read: no conversion is left to poll.
+                    self.conversions.forget_conversion(key)
+                return locations
         except _Unknown:
             raise ReaderError("Datalab conversion outcome unknown") from None
         except (httpx.HTTPError, TypeError, AttributeError, ValueError) as error:
@@ -423,11 +430,12 @@ class DatalabReader:
             result = response.json()
         except ValueError:
             raise _Unknown() from None
-        if (
-            not isinstance(result, dict)
-            or result.get("success") is False
-            or result.get("status") in {"failed", "error"}
-        ):
+        if not isinstance(result, dict):
+            raise _Unknown()
+        if result.get("success") is False or result.get("status") in {
+            "failed",
+            "error",
+        }:
             if self.conversions is not None:
                 self.conversions.forget_conversion(key)
             raise ReaderError("Invalid Datalab response")

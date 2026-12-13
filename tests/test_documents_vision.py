@@ -216,6 +216,36 @@ class PrintedInvoiceTest(unittest.TestCase):
                 # Nothing was created, so the key is free for a new submission.
                 self.assertEqual(conversions.links, {})
 
+        with self.subTest("spending cap refuses before any send"):
+            from unittest.mock import Mock
+
+            from aifw.core.usage import LimitReached
+
+            conversions = MemoryConversions()
+            capped, sent = reader(conversions, accepted)
+            capped.meter = Mock()
+            capped.meter.measure.side_effect = LimitReached("made-up cap")
+            with self.assertRaises(LimitReached):
+                capped.read(source)
+            self.assertEqual((sent, conversions.links), ([], {}))
+
+        for label, reply in (
+            ("finished reply that cannot be read", {"status": "complete", "json": []}),
+            ("reply that is not an object", ["made-up"]),
+        ):
+            with self.subTest(label):
+                conversions = MemoryConversions()
+                unread, sent = reader(
+                    conversions, lambda reply=reply: httpx.Response(200, json=reply)
+                )
+                with self.assertRaises(ReaderError):
+                    unread.read(source)
+                # Datalab may have converted and billed it: never submit again.
+                rerun, resent = reader(conversions, accepted)
+                with self.assertRaises(ReaderError):
+                    rerun.read(source)
+                self.assertEqual((sent.count("POST"), resent), (1, []))
+
     def test_datalab_poll_cannot_leave_approved_endpoint(self):
         sends: list[str] = []
 
