@@ -1,0 +1,75 @@
+# The made-up installation that the local examples run under.
+# Each model is a recorded answer on a loopback route, so the send gate runs
+# before every replay. The Datalab route is a made-up endpoint that a replayed
+# response answers. No secret is needed.
+
+product = "synthetic-examples"
+
+[rules.bank_statement]
+services = ["replay"]
+countries = ["local"]
+max_keep_days = 0
+
+[rules.invoice]
+services = ["replay", "datalab"]
+countries = ["local", "IN"]
+max_keep_days = 0
+
+[rules.purchase_order]
+services = ["replay"]
+countries = ["local"]
+max_keep_days = 0
+
+[rules.knowledge]
+services = ["replay"]
+countries = ["local"]
+max_keep_days = 0
+
+[rules.call_text]
+services = ["replay"]
+countries = ["local"]
+max_keep_days = 0
+
+[routes.replay]
+service = "replay"
+endpoint = "http://127.0.0.1:9/replay"
+countries = ["local"]
+keeps_data_days = 0
+
+[routes.datalab]
+service = "datalab"
+endpoint = "https://synthetic-datalab.invalid/api/v1"
+countries = ["IN"]
+keeps_data_days = 0
+
+[models."documents.extract"]
+provider = "replay"
+service = "replay"
+model = "recorded"
+
+[models."vision.extract"]
+provider = "replay"
+service = "replay"
+model = "recorded"
+
+[models."knowledge.answer"]
+provider = "replay"
+service = "replay"
+model = "recorded"
+
+[models."voice.notes"]
+provider = "replay"
+service = "replay"
+model = "recorded"
+
+[purposes."documents.extract"]
+primary = "documents.extract"
+
+[purposes."vision.extract"]
+primary = "vision.extract"
+
+[purposes."knowledge.answer"]
+primary = "knowledge.answer"
+
+[purposes."voice.notes"]
+primary = "voice.notes"

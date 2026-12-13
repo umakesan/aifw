@@ -5,10 +5,10 @@ import httpx
 from aifw.core.contracts import ImageRegion, PageQuote, Scope
 from aifw.documents import extract
 from aifw.documents.readers import DatalabReader
-from aifw.policy import DataRule, Policy, PolicyDenied, Route
+from aifw.policy import PolicyDenied
 from aifw.vision import ScopedAssets, inspect
+from examples.replay import replay_installation
 from examples.retailsync_invoice import (
-    ENDPOINT,
     invoice_models,
     invoice_pdf,
     invoice_photo,
@@ -64,21 +64,7 @@ class PrintedInvoiceTest(unittest.TestCase):
             )
 
         reader = DatalabReader(
-            Policy(
-                {
-                    "datalab": Route(
-                        service="datalab",
-                        endpoint=ENDPOINT,
-                        countries={"IN"},
-                        keeps_data_days=0,
-                    )
-                },
-                {
-                    "invoice": DataRule(
-                        services={"datalab"}, countries={"IN"}, max_keep_days=0
-                    )
-                },
-            ),
+            replay_installation().policy,
             transport=httpx.MockTransport(mock),
             poll_seconds=0,
         )

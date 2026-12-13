@@ -91,6 +91,7 @@ Proof: TypeAlias = Annotated[
 
 class Field(Contract, Generic[T]):
     value: T | None = None
+    raw: str | None = None
     status: Literal["found", "cannot_read"]
     proofs: tuple[Proof, ...] = ()
     reason: str | None = None
@@ -99,7 +100,9 @@ class Field(Contract, Generic[T]):
     def evidence_required(self) -> "Field[T]":
         if self.status == "found" and (self.value is None or not self.proofs):
             raise ValueError("Found values require proof")
-        if self.status == "cannot_read" and (self.value is not None or self.proofs):
+        if self.status == "cannot_read" and (
+            self.value is not None or self.raw is not None or self.proofs
+        ):
             raise ValueError("Unreadable fields cannot carry a value or proof")
         return self
 
@@ -114,6 +117,7 @@ def from_legacy(field: ExtractedField) -> Field[str]:
     return Field[str](
         status="found",
         value=field.value,
+        raw=field.value,
         proofs=(
             PageQuote(
                 document_id=source.document_id, page=source.page, quote=source.quote

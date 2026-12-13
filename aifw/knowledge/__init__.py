@@ -5,9 +5,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
-from aifw.core.contracts import Contract, NonEmpty, Passage, Scope
+from aifw.core.contracts import Contract, Field, NonEmpty, Passage, Scope
 from aifw.core.models import ModelRouter
-from aifw.core.proofs import check_proof, normalized
+from aifw.core.proofs import check_proofs
 from aifw.documents import Reader, SourceRef
 
 _SHARED = "__approved_guide__"
@@ -149,21 +149,29 @@ class Knowledge:
         if not proposed.answers_question or not proposed.claims:
             return Answer(status="do_not_know", reason="unsupported_question")
 
-        proofs = []
-        for claim in proposed.claims:
-            source = passages.get(claim.passage_id)
-            if source is None or normalized(claim.sentence) not in normalized(
-                claim.quote
-            ):
-                return Answer(status="do_not_know", reason="proof_failed")
-            proof = source.model_copy(update={"quote": claim.quote})
-            if not check_proof(proof, [source]):
-                return Answer(status="do_not_know", reason="proof_failed")
-            proofs.append(proof)
+        if any(claim.passage_id not in passages for claim in proposed.claims):
+            return Answer(status="do_not_know", reason="proof_failed")
+        proofs = tuple(
+            passages[claim.passage_id].model_copy(update={"quote": claim.quote})
+            for claim in proposed.claims
+        )
+        cited = {
+            str(number): Field[str](
+                status="found",
+                value=claim.sentence,
+                raw=claim.sentence,
+                proofs=(proof,),
+            )
+            for number, (claim, proof) in enumerate(
+                zip(proposed.claims, proofs, strict=True)
+            )
+        }
+        if check_proofs(cited, tuple(passages.values())).failed:
+            return Answer(status="do_not_know", reason="proof_failed")
         return Answer(
             status="answered",
             text=" ".join(claim.sentence for claim in proposed.claims),
-            proofs=tuple(proofs),
+            proofs=proofs,
         )
 
 

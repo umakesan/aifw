@@ -1,9 +1,25 @@
-"""Check exact source locations and bind values to complete spans."""
+"""Check each found value against the text a reader located."""
 
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Mapping, Sequence
+from typing import Annotated, Any
 
-from aifw.core.contracts import CallMoment, ImageRegion, PageQuote, Passage, Proof
+from pydantic import Field as Constraint
+
+from aifw.core.contracts import (
+    CallMoment,
+    Contract,
+    Field,
+    ImageRegion,
+    PageQuote,
+    Passage,
+    Proof,
+)
+
+
+class ProofReport(Contract):
+    checked: Annotated[int, Constraint(ge=0)]
+    failed: dict[str, str]
 
 
 def normalized(text: str) -> str:
@@ -35,11 +51,11 @@ def _same_location(proof: Proof, source: Proof) -> bool:
             return False
 
 
-def check_proof(proof: Proof, sources: Iterable[Proof]) -> bool:
+def _located(proof: Proof, located: Sequence[Proof]) -> bool:
     quote = normalized(proof.quote)
     return bool(quote) and any(
         _same_location(proof, source) and quote in normalized(source.quote)
-        for source in sources
+        for source in located
     )
 
 
@@ -59,12 +75,17 @@ def complete_span(value: str, quote: str) -> bool:
     return False
 
 
-def value_matches(
-    value: str, source_value: str, proof: Proof, normalize: Callable[[str], object]
-) -> bool:
-    if not complete_span(source_value, proof.quote):
-        return False
-    try:
-        return normalize(value) == normalize(source_value)
-    except (TypeError, ValueError, ArithmeticError):
-        return False
+def check_proofs(
+    fields: Mapping[str, Field[Any]], located: Sequence[Proof]
+) -> ProofReport:
+    """Each found field's proofs must sit in located text and quote its raw value."""
+    found = {name: field for name, field in fields.items() if field.status == "found"}
+    failed: dict[str, str] = {}
+    for name, field in found.items():
+        if not all(_located(proof, located) for proof in field.proofs):
+            failed[name] = "proof_failed"
+        elif field.raw is None or not all(
+            complete_span(field.raw, proof.quote) for proof in field.proofs
+        ):
+            failed[name] = "value_not_in_quote"
+    return ProofReport(checked=len(found), failed=failed)

@@ -9,11 +9,8 @@ from pydantic import BaseModel
 from aifw.documents import DocumentType, SourceRef
 from aifw.documents.extraction import Candidates
 from aifw.documents.readers import DatalabReader
-from aifw.policy import DataRule, Policy, Route
-from examples.replay import replay_router
+from examples.replay import replay_installation, replay_router
 from examples.synthetic_pdf import synthetic_pdf
-
-ENDPOINT = "https://synthetic-datalab.invalid/api/v1"
 
 
 class Invoice(BaseModel):
@@ -85,12 +82,14 @@ def invoice_reader(language: str = "en", *, obscured: bool = False):
         },
     ]
     sent: list[str] = []
+    policy = replay_installation().policy
+    endpoint = policy.routes["datalab"].endpoint
 
     def mock(request: httpx.Request) -> httpx.Response:
         sent.append(request.method)
         if request.method == "POST":
             return httpx.Response(
-                200, json={"request_check_url": ENDPOINT + "/convert/synthetic"}
+                200, json={"request_check_url": endpoint + "/convert/synthetic"}
             )
         return httpx.Response(
             200,
@@ -101,23 +100,7 @@ def invoice_reader(language: str = "en", *, obscured: bool = False):
         )
 
     return DatalabReader(
-        Policy(
-            {
-                "datalab": Route(
-                    service="datalab",
-                    endpoint=ENDPOINT,
-                    countries={"IN"},
-                    keeps_data_days=0,
-                )
-            },
-            {
-                "invoice": DataRule(
-                    services={"datalab"}, countries={"IN"}, max_keep_days=0
-                )
-            },
-        ),
-        transport=httpx.MockTransport(mock),
-        poll_seconds=0,
+        policy, transport=httpx.MockTransport(mock), poll_seconds=0
     ), sent
 
 

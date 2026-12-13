@@ -1,14 +1,17 @@
 """Replay a synthetic structured AI response through LangChain's parser."""
 
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
 from pydantic import BaseModel
 
-from aifw.core.models import ModelRouter, Selection
-from aifw.policy import Policy
+from aifw.core.models import ModelRouter
+from aifw.core.settings import Installation, load_installation
+
+SETTINGS = Path(__file__).resolve().parent / "settings"
 
 
 class RecordedChat(GenericFakeChatModel):
@@ -31,15 +34,21 @@ def recorded(
     return build
 
 
+def replay_installation(
+    recordings: dict[str, tuple[type[BaseModel], dict[str, Any]]] | None = None,
+) -> Installation:
+    """Load the examples' installation with one recorded answer per purpose."""
+    return load_installation(
+        SETTINGS / "replay.toml",
+        secrets={},
+        replay={
+            purpose: recorded(schema, fields)
+            for purpose, (schema, fields) in (recordings or {}).items()
+        },
+    )
+
+
 def replay_router(
     recordings: dict[str, tuple[type[BaseModel], dict[str, Any]]],
 ) -> ModelRouter:
-    return ModelRouter(
-        Policy({}, {}),
-        {},
-        {name: Selection(name) for name in recordings},
-        replay={
-            name: recorded(schema, fields)
-            for name, (schema, fields) in recordings.items()
-        },
-    )
+    return replay_installation(recordings).models

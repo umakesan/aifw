@@ -7,8 +7,9 @@ from types import MappingProxyType
 from typing import TypedDict
 
 import httpx
+from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models import BaseChatModel
-from langchain_core.runnables import Runnable, RunnableLambda
+from langchain_core.runnables import Runnable, RunnableConfig, RunnableLambda
 from langchain_core.runnables.config import merge_configs
 from langsmith import tracing_context
 from pydantic import BaseModel, SecretStr
@@ -155,6 +156,17 @@ def _provider_chat(
     raise ValueError(f"Unknown chat provider: {config.provider}")
 
 
+_RETRYABLE = (httpx.TransportError, TimeoutError)
+
+
+def _metered(
+    config: RunnableConfig, usage: BaseCallbackHandler | None
+) -> RunnableConfig:
+    if usage is None:
+        return config
+    return merge_configs(config, {"callbacks": [usage]})
+
+
 class ModelRouter:
     """Product configuration plus optional trusted, local replay model builders."""
 
@@ -172,15 +184,17 @@ class ModelRouter:
         self.replay = MappingProxyType(dict(replay or {}))
         self.meter = meter
 
-    def _clients(
-        self, name: str, data_class: str
-    ) -> tuple[ModelRoute, str, httpx.Client, httpx.AsyncClient, _ModelTransport]:
+    def _authorized(self, name: str, data_class: str) -> tuple[ModelRoute, str]:
         config = self.models[name]
         route = self.policy.routes.get(config.service)
         if route is None:
             raise PolicyDenied(Denied(config.service, "unknown_service"))
-        endpoint = route.endpoint
-        self.policy.authorize(config.service, data_class, endpoint)
+        self.policy.authorize(config.service, data_class, route.endpoint)
+        return config, route.endpoint
+
+    def _clients(
+        self, config: ModelRoute, endpoint: str, data_class: str
+    ) -> tuple[httpx.Client, httpx.AsyncClient, _ModelTransport]:
         transport = _ModelTransport(
             GuardedTransport(self.policy, config.service, data_class),
             GuardedAsyncTransport(self.policy, config.service, data_class),
@@ -192,29 +206,25 @@ class ModelRouter:
             "follow_redirects": False,
             "transport": transport,
         }
-        return (
-            config,
-            endpoint,
-            httpx.Client(**options),
-            httpx.AsyncClient(**options),
-            transport,
-        )
+        return httpx.Client(**options), httpx.AsyncClient(**options), transport
 
     @contextmanager
     def _chat(self, name: str, data_class: str):
+        config, endpoint = self._authorized(name, data_class)
         if name in self.replay:
             yield self.replay[name]()
             return
-        config, endpoint, sync, async_, transport = self._clients(name, data_class)
+        sync, async_, transport = self._clients(config, endpoint, data_class)
         with sync:
             yield _provider_chat(config, endpoint, sync, async_, transport)
 
     @asynccontextmanager
     async def _achat(self, name: str, data_class: str):
+        config, endpoint = self._authorized(name, data_class)
         if name in self.replay:
             yield self.replay[name]()
             return
-        config, endpoint, sync, async_, transport = self._clients(name, data_class)
+        sync, async_, transport = self._clients(config, endpoint, data_class)
         with sync:
             async with async_:
                 yield _provider_chat(config, endpoint, sync, async_, transport)
@@ -225,11 +235,21 @@ class ModelRouter:
         route = self.models[name]
         return self.meter.measure(purpose, route.service, route.price)
 
-    def _options(
-        self, purpose: str, data_class: str, schema: type[BaseModel] | None
-    ) -> Runnable:
+    def _routed(self, purpose: str, choice: Callable[[str], Runnable]) -> Runnable:
+        """Try each model in order, `attempts` times, while sends fail in transit."""
         selection = self.purposes[purpose]
+        first, *rest = [
+            chain
+            for chain in map(choice, (selection.primary, *selection.fallbacks))
+            for _ in range(selection.attempts)
+        ]
+        if not rest:
+            return first
+        return first.with_fallbacks(rest, exceptions_to_handle=_RETRYABLE)
 
+    def structured(
+        self, purpose: str, data_class: str, schema: type[BaseModel]
+    ) -> Runnable:
         def choice(name: str) -> Runnable:
             def invoke(payload, config):
                 with (
@@ -237,14 +257,9 @@ class ModelRouter:
                     self._measure(name, purpose) as usage,
                     tracing_context(enabled=False),
                 ):
-                    if usage is not None:
-                        config = merge_configs(config, {"callbacks": [usage]})
-                    chain = (
-                        model.with_structured_output(schema)
-                        if schema is not None
-                        else model
+                    return model.with_structured_output(schema).invoke(
+                        payload, _metered(config, usage)
                     )
-                    return chain.invoke(payload, config)
 
             async def ainvoke(payload, config):
                 async with self._achat(name, data_class) as model:
@@ -252,59 +267,37 @@ class ModelRouter:
                         self._measure(name, purpose) as usage,
                         tracing_context(enabled=False),
                     ):
-                        if usage is not None:
-                            config = merge_configs(config, {"callbacks": [usage]})
-                        chain = (
-                            model.with_structured_output(schema)
-                            if schema is not None
-                            else model
+                        return await model.with_structured_output(schema).ainvoke(
+                            payload, _metered(config, usage)
                         )
-                        return await chain.ainvoke(payload, config)
 
-            chain: Runnable = RunnableLambda(invoke, afunc=ainvoke, name=name)
-            if selection.attempts > 1:
-                chain = chain.with_retry(
-                    retry_if_exception_type=(httpx.TransportError, TimeoutError),
-                    stop_after_attempt=selection.attempts,
-                )
-            return chain
+            return RunnableLambda(invoke, afunc=ainvoke, name=name)
 
-        primary = choice(selection.primary)
-        if not selection.fallbacks:
-            return primary
-        return primary.with_fallbacks(
-            [choice(name) for name in selection.fallbacks],
-            exceptions_to_handle=(httpx.TransportError, TimeoutError),
-        )
-
-    def structured(
-        self, purpose: str, data_class: str, schema: type[BaseModel]
-    ) -> Runnable:
-        return self._options(purpose, data_class, schema)
+        return self._routed(purpose, choice)
 
     def chat_model(self, purpose: str, data_class: str) -> Runnable:
         """Bind a stream to a configured model for a live conversation."""
-        name = self.purposes[purpose].primary
 
-        def stream(payload, config):
-            with (
-                self._chat(name, data_class) as model,
-                self._measure(name, purpose) as usage,
-                tracing_context(enabled=False),
-            ):
-                if usage is not None:
-                    config = merge_configs(config, {"callbacks": [usage]})
-                yield from model.stream(payload, config)
-
-        async def astream(payload, config):
-            async with self._achat(name, data_class) as model:
+        def choice(name: str) -> Runnable:
+            def stream(payload, config):
                 with (
+                    self._chat(name, data_class) as model,
                     self._measure(name, purpose) as usage,
                     tracing_context(enabled=False),
                 ):
-                    if usage is not None:
-                        config = merge_configs(config, {"callbacks": [usage]})
-                    async for chunk in model.astream(payload, config):
-                        yield chunk
+                    yield from model.stream(payload, _metered(config, usage))
 
-        return RunnableLambda(stream, afunc=astream, name=name)
+            async def astream(payload, config):
+                async with self._achat(name, data_class) as model:
+                    with (
+                        self._measure(name, purpose) as usage,
+                        tracing_context(enabled=False),
+                    ):
+                        async for chunk in model.astream(
+                            payload, _metered(config, usage)
+                        ):
+                            yield chunk
+
+            return RunnableLambda(stream, afunc=astream, name=name)
+
+        return self._routed(purpose, choice)

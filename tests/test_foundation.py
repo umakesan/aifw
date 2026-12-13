@@ -1,17 +1,24 @@
+import asyncio
 import unittest
+from decimal import Decimal
 from pathlib import Path
 
 import httpx
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+from langchain_core.messages import AIMessage
+from langchain_core.runnables import Runnable
 from pydantic import BaseModel, SecretStr, ValidationError
 
 from aifw.core.contracts import Box, Field, PageQuote, from_legacy, to_legacy
 from aifw.core.models import ModelRoute, ModelRouter, Selection
-from aifw.core.proofs import check_proof, complete_span, value_matches
+from aifw.core.proofs import ProofReport, check_proofs
 from aifw.core.review import ReviewRule, review_mark
 from aifw.core.settings import load_installation
+from aifw.documents import DocumentType, SourceRef, extract
+from aifw.documents.extraction import Candidates
 from aifw.extraction import Evidence, ExtractedField
 from aifw.policy import GuardedTransport, Policy, PolicyDenied
-from examples.replay import replay_router
+from examples.replay import recorded, replay_router
 
 SETTINGS = Path(__file__).resolve().parents[1] / "examples" / "settings"
 KEYS = {
@@ -24,6 +31,49 @@ class FixtureAnswer(BaseModel):
     answer: str
 
 
+class Closing(BaseModel):
+    closing: int
+
+
+class ClosingLine:
+    def read(self, source: SourceRef) -> tuple[PageQuote, ...]:
+        return (
+            PageQuote(document_id=source.reference, page=1, quote="Closing 1050.00"),
+        )
+
+
+class Outage(GenericFakeChatModel):
+    def _stream(self, *args, **kwargs):
+        raise httpx.ConnectError("made-up outage")
+
+
+def counted(calls: list[str], name: str, build):
+    def counting():
+        calls.append(name)
+        return build()
+
+    return counting
+
+
+def streamed(chat: Runnable, mode: str) -> list:
+    if mode == "stream":
+        return list(chat.stream("made-up question"))
+
+    async def collect():
+        return [chunk async for chunk in chat.astream("made-up question")]
+
+    return asyncio.run(collect())
+
+
+def found(raw: str, quote: str, page: int = 1) -> Field[str]:
+    return Field[str](
+        status="found",
+        value=raw,
+        raw=raw,
+        proofs=(PageQuote(document_id="made-up", page=page, quote=quote),),
+    )
+
+
 class FoundationTest(unittest.TestCase):
     def test_original_evidence_round_trip_including_whitespace(self):
         original = ExtractedField(" ₹10 ", Evidence(" synthetic ", 1, " Quote ₹10 "))
@@ -34,18 +84,77 @@ class FoundationTest(unittest.TestCase):
             Field[str](status="found", value="5")
         with self.assertRaises(ValidationError):
             Box(x=0.8, y=0.2, width=0.3, height=0.4)
-        proof = PageQuote(document_id="made-up", page=1, quote="Total 10,000")
-        wrong_page = proof.model_copy(update={"page": 2})
-        self.assertTrue(check_proof(proof, [proof]))
-        self.assertFalse(check_proof(wrong_page, [proof]))
-        self.assertFalse(complete_span("10", proof.quote))
-        self.assertFalse(complete_span("10", "Total -10"))
-        self.assertFalse(
-            value_matches("20", "10,000", proof, lambda text: text.replace(",", ""))
+
+    def test_proof_check_needs_located_text_and_the_whole_value(self):
+        located = (
+            PageQuote(document_id="made-up", page=1, quote="Total 10,000"),
+            PageQuote(document_id="made-up", page=1, quote="Refund -10"),
         )
-        self.assertTrue(
-            value_matches("10000", "10,000", proof, lambda text: text.replace(",", ""))
+        report = check_proofs(
+            {
+                "total": found("10,000", "Total 10,000"),
+                "not_on_page": found("20,000", "Total 20,000"),
+                "wrong_page": found("10,000", "Total 10,000", page=2),
+                "part_of_number": found("10", "Total 10,000"),
+                "sign_dropped": found("10", "Refund -10"),
+                "unreadable": Field[str](status="cannot_read", reason="missing_value"),
+            },
+            located,
         )
+        self.assertEqual(
+            report,
+            ProofReport(
+                checked=5,
+                failed={
+                    "not_on_page": "proof_failed",
+                    "wrong_page": "proof_failed",
+                    "part_of_number": "value_not_in_quote",
+                    "sign_dropped": "value_not_in_quote",
+                },
+            ),
+        )
+
+    def test_unproven_value_becomes_cannot_read_and_needs_check(self):
+        kind = DocumentType(
+            "statement",
+            Closing,
+            "Read the closing balance.",
+            normalizers={"closing": lambda text: int(Decimal(text) * 100)},
+        )
+        source = SourceRef(
+            "made-up-statement", "application/pdf", "bank_statement", b""
+        )
+        for value, source_value, expected, report in (
+            ("1050.00", "1050.00", 105000, ProofReport(checked=1, failed={})),
+            (
+                "50.00",
+                "50.00",
+                None,
+                ProofReport(checked=1, failed={"closing": "value_not_in_quote"}),
+            ),
+            ("1000.00", "1050.00", None, ProofReport(checked=0, failed={})),
+        ):
+            with self.subTest(source_value=source_value, value=value):
+                candidate = {
+                    "value": value,
+                    "source_value": source_value,
+                    "location": 0,
+                }
+                models = replay_router(
+                    {
+                        "documents.extract": (
+                            Candidates,
+                            {"fields": {"closing": candidate}},
+                        )
+                    }
+                )
+                draft = extract(source, kind, ClosingLine(), models)
+                self.assertEqual(draft.fields["closing"].value, expected)
+                self.assertEqual(draft.proof, report)
+                if expected is None:
+                    self.assertEqual(draft.fields["closing"].status, "cannot_read")
+                    self.assertEqual(draft.mark.status, "needs_check")
+                    self.assertIn("value_not_in_quote", draft.mark.reasons)
 
     def test_review_rule_changes_result_for_same_input(self):
         self.assertEqual(
@@ -88,8 +197,63 @@ class FoundationTest(unittest.TestCase):
             )
 
     def test_fixture_uses_structured_output_parser(self):
-        router = replay_router({"test": (FixtureAnswer, {"answer": "made-up"})})
-        result = router.structured("test", "invoice", FixtureAnswer).invoke(
-            "fixture documents"
+        router = replay_router(
+            {"documents.extract": (FixtureAnswer, {"answer": "made-up"})}
         )
+        result = router.structured(
+            "documents.extract", "invoice", FixtureAnswer
+        ).invoke("fixture documents")
         self.assertEqual(result, FixtureAnswer(answer="made-up"))
+
+    def test_replayed_call_passes_the_send_gate_first(self):
+        built: list[str] = []
+        replay = {
+            name: counted(built, name, recorded(FixtureAnswer, {"answer": "made-up"}))
+            for name in ("statement-reader", "statement-backup")
+        }
+        models = load_installation(
+            SETTINGS / "india.toml", secrets={}, replay=replay
+        ).models
+        with self.assertRaises(PolicyDenied) as denial:
+            models.structured(
+                "documents.extract", "medical_record", FixtureAnswer
+            ).invoke("made-up record")
+        self.assertEqual(denial.exception.denial.reason, "service_denied")
+        self.assertEqual(built, [])
+        answer = models.structured(
+            "documents.extract", "bank_statement", FixtureAnswer
+        ).invoke("made-up statement")
+        self.assertEqual(answer, FixtureAnswer(answer="made-up"))
+        self.assertEqual(built, ["statement-reader"])
+
+    def test_chat_model_falls_back_in_transit_but_never_to_a_denied_route(self):
+        for settings, reply in (("us.toml", "made-up reply"), ("india.toml", None)):
+            for mode in ("stream", "astream"):
+                with self.subTest(settings=settings, mode=mode):
+                    built: list[str] = []
+                    replay = {
+                        "statement-reader": counted(
+                            built, "reader", lambda: Outage(messages=iter([]))
+                        ),
+                        "statement-backup": counted(
+                            built,
+                            "backup",
+                            lambda: GenericFakeChatModel(
+                                messages=iter([AIMessage(content="made-up reply")])
+                            ),
+                        ),
+                    }
+                    chat = load_installation(
+                        SETTINGS / settings, secrets={}, replay=replay
+                    ).models.chat_model("documents.extract", "bank_statement")
+                    if reply is None:
+                        with self.assertRaises(PolicyDenied) as denial:
+                            streamed(chat, mode)
+                        self.assertEqual(
+                            denial.exception.denial.reason, "country_denied"
+                        )
+                        self.assertEqual(built, ["reader", "reader"])
+                    else:
+                        text = "".join(chunk.content for chunk in streamed(chat, mode))
+                        self.assertEqual(text, reply)
+                        self.assertEqual(built, ["reader", "reader", "backup"])
