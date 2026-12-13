@@ -213,6 +213,50 @@ class FoundationTest(unittest.TestCase):
             partial.failed, {"unsigned": "proof_failed", "other": "proof_failed"}
         )
 
+    def test_a_wide_row_is_placed_and_an_unplaceable_row_has_one_step_budget(self):
+        from aifw.core import proofs
+
+        def row(cells: dict[str, str], quote: str) -> Field[Any]:
+            return Field[Any](
+                status="found",
+                value=(cells,),
+                raw=(cells,),
+                proofs=(PageQuote(document_id="made-up", page=1, quote=quote),),
+            )
+
+        wide = " ".join(f"v{n}" for n in range(1500))
+        report = check_proofs(
+            {"wide": row({f"c{n}": f"v{n}" for n in range(1500)}, wide)},
+            (PageQuote(document_id="made-up", page=1, quote=wide),),
+        )
+        self.assertEqual(report.failed, {})
+
+        # Thirteen words on twelve printed ones, in four copies of the quote.
+        # The six pairs differ only in spacing, so they are one repeated cell.
+        quote = " ".join(["a"] * 12)
+        pairs = ("a a", " a a", "a a ", "a  a", "\ta a", "a a\n")
+        cells = {f"pair{n}": pair for n, pair in enumerate(pairs)} | {"one": "a"}
+        located = (
+            PageQuote(document_id="made-up", page=1, quote=" | ".join([quote] * 4)),
+        )
+        checks = 0
+        overlaps = proofs._overlaps
+
+        def counted(place, taken):
+            nonlocal checks
+            checks += 1
+            return overlaps(place, taken)
+
+        with (
+            patch.object(proofs, "_SEARCH_LIMIT", 300),
+            patch.object(proofs, "_overlaps", counted),
+        ):
+            report = check_proofs({"row": row(cells, quote)}, located)
+        self.assertEqual(report.failed, {"row": "value_not_in_quote: item 0"})
+        # One budget for every window and the second search, plus the
+        # candidate filter for each window.
+        self.assertLess(checks, 300 + 8 * 23 + 50)
+
     def test_identical_rows_in_separate_blocks_are_distinct(self):
         class Receipt(BaseModel):
             items: list[str]

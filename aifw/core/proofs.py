@@ -112,15 +112,32 @@ def _overlaps(place: Span, taken: Sequence[Span]) -> bool:
 _SEARCH_LIMIT = 10_000
 
 
-def _assign(spans: Sequence[str], text: str, window: Span, taken: list[Span]):
+class _Budget:
+    """The search steps that one claim may spend across all its searches."""
+
+    def __init__(self) -> None:
+        self.left = _SEARCH_LIMIT
+
+    def spend(self) -> bool:
+        self.left -= 1
+        return self.left >= 0
+
+
+def _assign(
+    spans: Sequence[str],
+    text: str,
+    window: Span,
+    taken: Sequence[Span],
+    budget: _Budget,
+) -> list[Span] | None:
     """Distinct places for every span, longest first, or None.
 
-    Equal spans share one candidate list and take places in order, and the
-    search stops after a fixed number of steps; a span set it cannot place
-    in time is treated as unplaceable.
+    Spans that normalize alike are one repeated cell and take places in
+    order. The search is iterative and spends `budget`; a span set it cannot
+    place before the budget runs out is treated as unplaceable.
     """
     groups: dict[str, int] = {}
-    for span in spans:
+    for span in map(normalized, spans):
         groups[span] = groups.get(span, 0) + 1
     candidates = {
         span: [
@@ -132,34 +149,33 @@ def _assign(spans: Sequence[str], text: str, window: Span, taken: list[Span]):
     }
     if any(len(candidates[span]) < count for span, count in groups.items()):
         return None
-    order = sorted(groups, key=len, reverse=True)
-    steps = 0
-
-    def place(index: int, chosen: list[Span]) -> list[Span] | None:
-        nonlocal steps
-        if index == len(order):
-            return chosen
-        span = order[index]
-        need = groups[span]
-        free = [found for found in candidates[span] if not _overlaps(found, chosen)]
-
-        def pick(start: int, picked: list[Span]) -> list[Span] | None:
-            nonlocal steps
-            steps += 1
-            if steps > _SEARCH_LIMIT:
+    slots = [
+        span
+        for span in sorted(groups, key=len, reverse=True)
+        for _ in range(groups[span])
+    ]
+    chosen: list[tuple[int, Span]] = []
+    start = 0
+    while len(chosen) < len(slots):
+        slot = len(chosen)
+        options = candidates[slots[slot]]
+        placed = [place for _, place in chosen]
+        position = start
+        while position < len(options):
+            if not budget.spend():
                 return None
-            if len(picked) == need:
-                return place(index + 1, [*chosen, *picked])
-            for position in range(start, len(free)):
-                if not _overlaps(free[position], picked):
-                    result = pick(position + 1, [*picked, free[position]])
-                    if result is not None:
-                        return result
+            if not _overlaps(options[position], placed):
+                break
+            position += 1
+        if position < len(options):
+            chosen.append((position, options[position]))
+            repeated = slot + 1 < len(slots) and slots[slot + 1] == slots[slot]
+            start = position + 1 if repeated else 0
+        elif chosen:
+            start = chosen.pop()[0] + 1
+        else:
             return None
-
-        return pick(0, [])
-
-    return place(0, [])
+    return [place for _, place in chosen]
 
 
 Block: TypeAlias = tuple[int, str, Span]
@@ -198,13 +214,14 @@ def _claim(
     spans = _spans(raw)
     if not spans:
         return "value_not_in_quote"
+    budget = _Budget()
     for index, text, window in windows:
         taken = claimed.setdefault(index, [])
-        chosen = _assign(spans, text, window, taken)
+        chosen = _assign(spans, text, window, taken, budget)
         if chosen is not None:
             taken.extend(chosen)
             return None
-    if any(_assign(spans, text, window, []) for _, text, window in windows):
+    if any(_assign(spans, text, window, [], budget) for _, text, window in windows):
         return "proof_failed"
     return "value_not_in_quote"
 
