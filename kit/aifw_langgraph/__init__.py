@@ -7,6 +7,7 @@ job id, and step output goes to the product's `Staging`.
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from hashlib import sha256
 from typing import Any, TypedDict, TypeVar, cast
 
 import httpx
@@ -16,7 +17,7 @@ from langgraph.checkpoint.postgres import PostgresSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import RetryPolicy
-from pydantic import BaseModel, TypeAdapter
+from pydantic import BaseModel, ConfigDict, TypeAdapter
 
 from aifw.core.contracts import Proof, Scope
 from aifw.core.failures import ModelOutputInvalid, StepFailed, StepFailure
@@ -81,7 +82,33 @@ class JobState(TypedDict, total=False):
 Step = Callable[[str], JobState | None]
 Job = CompiledStateGraph[JobState, None, JobState, JobState]
 
-_LOCATIONS: TypeAdapter[tuple[Proof, ...]] = TypeAdapter(tuple[Proof, ...])
+
+class _SourceBinding(BaseModel):
+    """The identity of the source a job read: reference, type, class and bytes."""
+
+    model_config = ConfigDict(frozen=True)
+
+    reference: str
+    media_type: str
+    data_class: str
+    sha256: str
+
+    @classmethod
+    def of(cls, source: SourceRef) -> "_SourceBinding":
+        return cls(
+            reference=source.reference,
+            media_type=source.media_type,
+            data_class=source.data_class,
+            sha256=sha256(source.payload).hexdigest(),
+        )
+
+
+class _StagedRead(BaseModel):
+    binding: _SourceBinding
+    locations: tuple[Proof, ...]
+
+
+_STAGED_READ: TypeAdapter[_StagedRead] = TypeAdapter(_StagedRead)
 
 
 @dataclass(frozen=True)
@@ -182,25 +209,37 @@ def document_job(
 ) -> Job:
     """Read, select, check and save a job's document for review.
 
-    `sources` loads the job's document from the product's storage.
+    `sources` loads the job's document from the product's storage. The read
+    step stages the source's binding with its text; a later step that loads a
+    different source fails with `source_changed` before any model call.
     """
 
-    def located(job_id: str) -> tuple[Proof, ...]:
-        return _LOCATIONS.validate_json(staging.staged(job_id, "read"))
+    def located(job_id: str, source: SourceRef) -> tuple[Proof, ...]:
+        """The staged text, only while the job's source is the one that was read."""
+        staged = _STAGED_READ.validate_json(staging.staged(job_id, "read"))
+        if staged.binding != _SourceBinding.of(source):
+            raise StepFailed("source_changed")
+        return staged.locations
 
     def read(job_id: str) -> None:
-        locations = tuple(reader.read(sources(job_id)))
-        staging.stage(job_id, "read", _LOCATIONS.dump_json(locations).decode())
+        source = sources(job_id)
+        staged = _StagedRead(
+            binding=_SourceBinding.of(source), locations=tuple(reader.read(source))
+        )
+        staging.stage(job_id, "read", staged.model_dump_json())
 
     def select(job_id: str) -> None:
+        source = sources(job_id)
         candidates = select_fields(
-            sources(job_id), doc_type, located(job_id), models, "documents.extract"
+            source, doc_type, located(job_id, source), models, "documents.extract"
         )
         staging.stage(job_id, "select", candidates.model_dump_json())
 
     def check(job_id: str) -> None:
+        source = sources(job_id)
+        locations = located(job_id, source)
         candidates = Candidates.model_validate_json(staging.staged(job_id, "select"))
-        draft = form_draft(sources(job_id), doc_type, located(job_id), candidates)
+        draft = form_draft(source, doc_type, locations, candidates)
         staging.stage(job_id, "check", draft.model_dump_json())
 
     return retrying_job(

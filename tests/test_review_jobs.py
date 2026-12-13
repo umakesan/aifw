@@ -11,6 +11,7 @@ from unittest.mock import patch
 from aifw.core.contracts import PageQuote
 from aifw.core.settings import load_installation
 from aifw.documents import DocumentType, Draft, SourceRef
+from aifw.documents.extraction import Candidates
 from aifw.voice import CallRecord, Turn
 from examples.banking_statement import (
     STATEMENT_LINES,
@@ -257,6 +258,47 @@ class ReviewJobsTest(unittest.TestCase):
         )
         self.assertEqual(reader.calls, 1)
         self.assertEqual(state["draft_revision"], store.open_reviews()[0].revision)
+
+    def test_a_source_changed_between_steps_is_refused_before_the_model(self):
+        from dataclasses import replace
+
+        from aifw_langgraph import StepFailed
+
+        from examples.replay import recorded
+
+        original = statement_source()
+        changes = {
+            "data class": replace(original, data_class="medical_record"),
+            "payload": replace(original, payload=original.payload + b" "),
+            "media type": replace(original, media_type="image/png"),
+        }
+        for label, changed in changes.items():
+            with self.subTest(label):
+                loads = iter([original, changed, changed])
+                calls: list[str] = []
+
+                def build(calls=calls):
+                    calls.append("model")
+                    return recorded(Candidates, {"fields": {}})()
+
+                models = load_installation(
+                    SETTINGS / "replay.toml",
+                    secrets={},
+                    replay={"documents.extract": build},
+                ).models
+                graph = document_job(
+                    lambda job_id, loads=loads: next(loads),
+                    statement_type(),
+                    CountingReader(),
+                    models,
+                    MemoryReviewStore(),
+                    MemoryReviewStore(),
+                    InMemorySaver(),
+                )
+                with self.assertRaises(StepFailed) as failure:
+                    run_job(graph, "job")
+                self.assertEqual(failure.exception.kind, "source_changed")
+                self.assertEqual(calls, [])
 
     def test_a_transient_reader_failure_is_retried_and_a_rejection_is_not(self):
         from aifw_langgraph import StepFailed
