@@ -185,3 +185,11 @@ Append-only. A change adds a new entry that supersedes the old one.
 - Why: The scratch proof removed the affected dependency and the offline scan passed.
 - Affects: Package metadata, documents extra and U02 local verification. The acceptance scenarios and Voice decision still apply.
 - Status: active
+
+## BD-024 - 2026-12-13 - The kit finalizes auto-approved drafts
+- Decision: When a draft is marked approved automatically, the kit records an approve decision by system and its outbox row in the same transaction as the draft save, so finalize_job saves it exactly once through the existing save-once path.
+- Options: A: kit records an automatic approve decision; B: each product finalizes auto-approved drafts itself
+- Decided by: captain (via firstmate) - "Captain chose option A: the kit saves approved-automatically drafts. It records an automatic approve decision by system with an outbox row in the same transaction as the draft save, so finalize_job saves it exactly once through the same save-once path. Record the answer in issues.md I-1 and the design record, add a test, and continue the plan. | Firstmate inbox 045" | issue I-1, state/docs/evidence/issues.md
+- Why: Every product gets clean statements in its records with the same save-exactly-once guarantee, and no product can forget the step.
+- Affects: C5 kit store and document_job; UAT-11.1 and UAT-12.1 evidence; new unit C5a
+- Status: active
