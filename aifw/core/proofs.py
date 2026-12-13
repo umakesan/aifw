@@ -56,7 +56,9 @@ def _same_location(proof: Proof, source: Proof) -> bool:
 _JOINERS = {"\u200c", "\u200d"}
 _SIGNED = re.compile(r"[+−\-₹$€£(]?\s*\d")
 # A sign or bracket before the digits, even with spaces between, or a digit group.
-_NUMBER_BEFORE = re.compile(r"(?:\d[,.]|[₹$€£]|[+−\-(]\s*)$")
+# A digit group, a touching currency mark, or a sign or bracket followed only
+# by spaces and currency marks, as in "- 840" and "− ₹ 840".
+_NUMBER_BEFORE = re.compile(r"(?:\d[,.]|[₹$€£]|[+−\-(][\s₹$€£]*)$")
 _NUMBER_AFTER = re.compile(r"[,.]\d")
 
 
@@ -104,19 +106,55 @@ def _overlaps(place: Span, taken: Sequence[Span]) -> bool:
     return any(place[0] < end and start < place[1] for start, end in taken)
 
 
+_SEARCH_LIMIT = 10_000
+
+
 def _assign(spans: Sequence[str], text: str, window: Span, taken: list[Span]):
-    """Distinct places for every span, longest first, or None."""
-    order = sorted(spans, key=len, reverse=True)
+    """Distinct places for every span, longest first, or None.
+
+    Equal spans share one candidate list and take places in order, and the
+    search stops after a fixed number of steps; a span set it cannot place
+    in time is treated as unplaceable.
+    """
+    groups: dict[str, int] = {}
+    for span in spans:
+        groups[span] = groups.get(span, 0) + 1
+    candidates = {
+        span: [
+            place
+            for place in _places(span, text, window)
+            if not _overlaps(place, taken)
+        ]
+        for span in groups
+    }
+    if any(len(candidates[span]) < count for span, count in groups.items()):
+        return None
+    order = sorted(groups, key=len, reverse=True)
+    steps = 0
 
     def place(index: int, chosen: list[Span]) -> list[Span] | None:
+        nonlocal steps
         if index == len(order):
             return chosen
-        for found in _places(order[index], text, window):
-            if not _overlaps(found, taken) and not _overlaps(found, chosen):
-                result = place(index + 1, [*chosen, found])
-                if result is not None:
-                    return result
-        return None
+        span = order[index]
+        need = groups[span]
+        free = [found for found in candidates[span] if not _overlaps(found, chosen)]
+
+        def pick(start: int, picked: list[Span]) -> list[Span] | None:
+            nonlocal steps
+            steps += 1
+            if steps > _SEARCH_LIMIT:
+                return None
+            if len(picked) == need:
+                return place(index + 1, [*chosen, *picked])
+            for position in range(start, len(free)):
+                if not _overlaps(free[position], picked):
+                    result = pick(position + 1, [*picked, free[position]])
+                    if result is not None:
+                        return result
+            return None
+
+        return pick(0, [])
 
     return place(0, [])
 
@@ -171,6 +209,9 @@ def _claim(
 def _field_failure(
     field: Field[Any], located: Sequence[Proof], cited: Sequence[int] | None
 ) -> str | None:
+    if cited is not None and len(cited) != len(field.proofs):
+        return "proof_failed"
+
     def blocks(item: int) -> Sequence[int]:
         if cited is None:
             return range(len(located))
@@ -210,8 +251,12 @@ def check_proofs(
         name: reason
         for name, field in found.items()
         if (
-            reason := _field_failure(
-                field, located, None if cited is None else cited.get(name)
+            reason := (
+                "proof_failed"
+                if cited is not None and name not in cited
+                else _field_failure(
+                    field, located, None if cited is None else cited[name]
+                )
             )
         )
         is not None

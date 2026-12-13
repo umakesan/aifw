@@ -161,6 +161,47 @@ class FoundationTest(unittest.TestCase):
             },
         )
 
+    def test_whole_money_prefix_and_bounded_matching(self):
+        import time
+
+        located = (
+            PageQuote(document_id="made-up", page=1, quote="Refund − ₹ 840"),
+            PageQuote(document_id="made-up", page=1, quote="Total ₹ 840"),
+            PageQuote(document_id="made-up", page=1, quote=" ".join(["100"] * 29)),
+        )
+        cells = {f"c{n}": "100" for n in range(30)}
+        wide = Field[Any](
+            status="found",
+            value=(cells,),
+            raw=(cells,),
+            proofs=(located[2],),
+        )
+        started = time.monotonic()
+        report = check_proofs(
+            {
+                "signed": found("840", "Refund − ₹ 840"),
+                "unsigned": found("840", "Total ₹ 840"),
+                "wide": wide,
+            },
+            located,
+        )
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual(
+            report.failed,
+            {"signed": "value_not_in_quote", "wide": "value_not_in_quote: item 0"},
+        )
+        partial = check_proofs(
+            {
+                "unsigned": found("840", "Total ₹ 840"),
+                "other": found("840", "Total ₹ 840"),
+            },
+            located,
+            cited={"unsigned": ()},
+        )
+        self.assertEqual(
+            partial.failed, {"unsigned": "proof_failed", "other": "proof_failed"}
+        )
+
     def test_identical_rows_in_separate_blocks_are_distinct(self):
         class Receipt(BaseModel):
             items: list[str]
