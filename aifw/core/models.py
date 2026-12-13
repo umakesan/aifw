@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import re
 import time
 from collections.abc import AsyncGenerator, Callable, Generator, Mapping
 from contextlib import asynccontextmanager, contextmanager, nullcontext
@@ -15,13 +16,16 @@ from types import MappingProxyType
 from typing import Any, TypedDict
 
 import httpx
-from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.callbacks import AsyncCallbackHandler, BaseCallbackHandler
 from langchain_core.exceptions import ModelError, ModelRefusalError
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage, convert_to_messages, messages_to_dict
 from langchain_core.prompt_values import PromptValue
 from langchain_core.runnables import Runnable, RunnableConfig
+from langchain_core.runnables.config import var_child_runnable_config
+from langchain_core.tracers.context import _configure_hooks
 from langchain_core.tracers.stdout import ConsoleCallbackHandler
+from langchain_core.utils.env import env_var_is_set
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langsmith import tracing_context
 from pydantic import BaseModel, SecretStr, ValidationError
@@ -349,41 +353,73 @@ def _messages(payload) -> list[BaseMessage]:
     return convert_to_messages(payload)
 
 
-def _inline(value: object) -> bool:
-    if isinstance(value, Mapping):
-        value = value.get("url")
-    return isinstance(value, str) and value.startswith("data:")
+_INLINE_IMAGE = re.compile(r"data:image/[\w.+-]+;base64,[A-Za-z0-9+/]*={0,2}")
+_TEXT_KEYS = frozenset({"type", "text", "id", "index", "annotations", "extras"})
+_IMAGE_KEYS = frozenset({"type", "source_type", "base64", "data", "mime_type"})
 
 
-_REFERENCE_KEYS = ("url", "id", "file_id", "file_url", "file_uri", "uri")
+def _inline_image(url: object, detail: object = None) -> dict[str, Any] | None:
+    if not isinstance(url, str) or not _INLINE_IMAGE.fullmatch(url):
+        return None
+    image = {"url": url}
+    if detail is not None:
+        if detail not in ("auto", "low", "high"):
+            return None
+        image["detail"] = detail
+    return {"type": "image_url", "image_url": image}
 
 
-def _admitted(block: object) -> bool:
-    """Text, or media carried inline in the message; nothing a provider fetches."""
+def _canonical_block(block: object) -> str | dict[str, Any] | None:
+    """Text, or one inline image, rebuilt from its allowed fields; else None.
+
+    A block with competing or unknown fields is refused: providers read
+    fields that a check of selected keys would miss.
+    """
     if isinstance(block, str):
-        return True
+        return block
     if not isinstance(block, Mapping):
-        return False
-    kind = block.get("type")
-    if kind == "text":
-        return True
-    if kind == "image_url":
-        return _inline(block.get("image_url"))
-    if kind == "image":
-        return (
-            block.get("source_type", "base64") == "base64"
-            and isinstance(block.get("base64", block.get("data")), str)
-            and not any(key in block for key in _REFERENCE_KEYS)
-        )
-    return False
+        return None
+    kind, keys = block.get("type"), block.keys()
+    if kind == "text" and keys <= _TEXT_KEYS and isinstance(block.get("text"), str):
+        return {"type": "text", "text": block["text"]}
+    if kind == "image_url" and keys == {"type", "image_url"}:
+        image = block["image_url"]
+        if isinstance(image, Mapping) and image.keys() <= {"url", "detail"}:
+            return _inline_image(image.get("url"), image.get("detail"))
+        return _inline_image(image)
+    if kind == "image" and keys <= _IMAGE_KEYS:
+        data = [block[key] for key in ("base64", "data") if key in block]
+        mime = block.get("mime_type")
+        if block.get("source_type", "base64") == "base64" and len(data) == 1:
+            return _inline_image(f"data:{mime};base64,{data[0]}")
+    return None
 
 
-def _refuse_remote_media(messages: list[BaseMessage], service: str) -> None:
+def _canonical(messages: list[BaseMessage], service: str) -> list[BaseMessage]:
+    """The messages a call sends: allowed fields only, media inline.
+
+    Message-level metadata is dropped; a message-level media reference is refused.
+    """
+    sent = []
     for message in messages:
-        if isinstance(message.content, list) and not all(
-            map(_admitted, message.content)
-        ):
+        content = message.content
+        if isinstance(content, list):
+            blocks = [_canonical_block(block) for block in content]
+            if None in blocks:
+                raise PolicyDenied(Denied(service, "external_media"))
+            content = [block for block in blocks if block is not None]
+        if "audio" in message.additional_kwargs:
             raise PolicyDenied(Denied(service, "external_media"))
+        sent.append(
+            message.model_copy(
+                update={
+                    "content": content,
+                    "additional_kwargs": {},
+                    "response_metadata": {},
+                }
+            )
+        )
+    return sent
 
 
 def _input_bound(
@@ -418,50 +454,56 @@ logging.getLogger("langchain_core.output_parsers.openai_tools").addFilter(
 )
 
 
-class _NoDebugOutput(ConsoleCallbackHandler):
-    """Its presence keeps LangChain's global debug printer out of framework calls."""
+def _ignore(*args: Any, **kwargs: Any) -> None:
+    return None
 
-    @property
-    def ignore_llm(self) -> bool:
-        return True
 
-    @property
-    def ignore_chain(self) -> bool:
-        return True
+class _Inert(BaseCallbackHandler):
+    """Fills a slot LangChain would otherwise fill with a handler; observes nothing.
 
-    @property
-    def ignore_chat_model(self) -> bool:
-        return True
+    LangChain adds its debug printer and each environment-enabled configure
+    hook only when no handler of that class is present yet.
+    """
 
-    @property
-    def ignore_retry(self) -> bool:
-        return True
+    raise_error = False
+    run_inline = True
+    ignore_llm = ignore_chain = ignore_agent = ignore_retriever = True
+    ignore_retry = ignore_chat_model = ignore_custom_event = True
 
-    @property
-    def ignore_agent(self) -> bool:
-        return True
+    def __init__(self) -> None:
+        """The occupied class's own constructor never runs."""
 
-    @property
-    def ignore_retriever(self) -> bool:
-        return True
 
-    @property
-    def ignore_custom_event(self) -> bool:
-        return True
+for _event in dir(AsyncCallbackHandler):
+    if _event.startswith("on_"):
+        setattr(_Inert, _event, _ignore)
+
+
+def _occupant(kind: type[BaseCallbackHandler]) -> BaseCallbackHandler:
+    return type(f"_Inert{kind.__name__}", (_Inert, kind), {})()
 
 
 def _inner_config(usage: BaseCallbackHandler | None) -> RunnableConfig:
     """The only callbacks a framework model call runs: the meter, no host handler."""
-    handlers: list[BaseCallbackHandler] = [_NoDebugOutput()]
+    handlers = [_occupant(ConsoleCallbackHandler)]
+    handlers += [
+        _occupant(kind)
+        for _, _, kind, variable in _configure_hooks
+        if kind is not None and variable is not None and env_var_is_set(variable)
+    ]
     if usage is not None:
         handlers.append(usage)
     return {"callbacks": handlers}
 
 
 def _sealed_context() -> Context:
-    """A context without host tracers, run collectors or parent runs."""
+    """A context without host tracers, run collectors or parent runs.
+
+    Runnables that `prepare` invokes inherit the sealed callbacks from it.
+    """
     context = Context()
     context.run(_SEALED.set, True)
+    context.run(var_child_runnable_config.set, _inner_config(None))
     return context
 
 
@@ -523,12 +565,12 @@ class _SealedCall(Runnable[Any, Any]):
         assert self.schema is not None
         with self.router._chat(
             name, self.data_class, self.purpose, payload, self.schema
-        ) as (model, usage):
+        ) as (model, usage, messages):
             # Binding errors are configuration errors, not output: keep them out.
             structured = model.with_structured_output(self.schema, include_raw=True)
             refused = False
             try:
-                result = structured.invoke(payload, _inner_config(usage))
+                result = structured.invoke(messages, _inner_config(usage))
             except Exception as error:
                 if not _decoding_failure(error):
                     raise
@@ -542,12 +584,12 @@ class _SealedCall(Runnable[Any, Any]):
         assert self.schema is not None
         async with self.router._achat(
             name, self.data_class, self.purpose, payload, self.schema
-        ) as (model, usage):
+        ) as (model, usage, messages):
             # Binding errors are configuration errors, not output: keep them out.
             structured = model.with_structured_output(self.schema, include_raw=True)
             refused = False
             try:
-                result = await structured.ainvoke(payload, _inner_config(usage))
+                result = await structured.ainvoke(messages, _inner_config(usage))
             except Exception as error:
                 if not _decoding_failure(error):
                     raise
@@ -557,8 +599,8 @@ class _SealedCall(Runnable[Any, Any]):
             return _decoded(result, self.schema)
 
     def _invoke(self, payload):
-        payload = _messages(self._payload(payload))
         with tracing_context(enabled=False):
+            payload = _messages(self._payload(payload))
             for attempt, name in enumerate(self.names):
                 try:
                     return self._invoke_once(name, payload)
@@ -574,8 +616,8 @@ class _SealedCall(Runnable[Any, Any]):
         raise AssertionError("unreachable")
 
     async def _ainvoke(self, payload):
-        payload = _messages(self._payload(payload))
         with tracing_context(enabled=False):
+            payload = _messages(self._payload(payload))
             for attempt, name in enumerate(self.names):
                 try:
                     return await self._ainvoke_once(name, payload)
@@ -591,15 +633,15 @@ class _SealedCall(Runnable[Any, Any]):
         raise AssertionError("unreachable")
 
     def _stream(self, payload) -> Generator[Any, None, None]:
-        payload = _messages(self._payload(payload))
         with tracing_context(enabled=False):
+            payload = _messages(self._payload(payload))
             for attempt, name in enumerate(self.names):
                 started = False
                 try:
                     with self.router._chat(
                         name, self.data_class, self.purpose, payload
-                    ) as (model, usage):
-                        for chunk in model.stream(payload, _inner_config(usage)):
+                    ) as (model, usage, messages):
+                        for chunk in model.stream(messages, _inner_config(usage)):
                             started = True
                             yield chunk
                     return
@@ -614,15 +656,17 @@ class _SealedCall(Runnable[Any, Any]):
                     time.sleep(delay)
 
     async def _astream(self, payload) -> AsyncGenerator[Any, None]:
-        payload = _messages(self._payload(payload))
         with tracing_context(enabled=False):
+            payload = _messages(self._payload(payload))
             for attempt, name in enumerate(self.names):
                 started = False
                 try:
                     async with self.router._achat(
                         name, self.data_class, self.purpose, payload
-                    ) as (model, usage):
-                        async for chunk in model.astream(payload, _inner_config(usage)):
+                    ) as (model, usage, messages):
+                        async for chunk in model.astream(
+                            messages, _inner_config(usage)
+                        ):
                             started = True
                             yield chunk
                     return
@@ -779,17 +823,18 @@ class ModelRouter:
 
     def _admit(
         self, name: str, data_class: str, payload, schema
-    ) -> tuple[ModelRoute, str, int | None, int | None]:
-        """Authorize the route and refuse remote media before any reservation."""
+    ) -> tuple[ModelRoute, str, int | None, int | None, list[BaseMessage]]:
+        """Authorize the route and fix the messages it sends before any reservation."""
         config, endpoint = self._authorized(name, data_class)
-        messages = _messages(payload)
-        _refuse_remote_media(messages, config.service)
+        messages = _canonical(_messages(payload), config.service)
         inputs, limit = self._bounds(name, config, messages, schema)
-        return config, endpoint, inputs, limit
+        return config, endpoint, inputs, limit, messages
 
     @contextmanager
     def _chat(self, name: str, data_class: str, purpose: str, payload, schema=None):
-        config, endpoint, inputs, limit = self._admit(name, data_class, payload, schema)
+        config, endpoint, inputs, limit, messages = self._admit(
+            name, data_class, payload, schema
+        )
         scope = (
             self.meter.measure(
                 purpose,
@@ -802,7 +847,7 @@ class ModelRouter:
         )
         with scope as usage:
             if name in self.replay:
-                yield _uncached(self.replay[name]()), usage
+                yield _uncached(self.replay[name]()), usage, messages
                 return
             sync, async_, transport = self._clients(
                 config, endpoint, data_class, inputs, limit, usage
@@ -811,13 +856,16 @@ class ModelRouter:
                 yield (
                     _provider_chat(config, endpoint, sync, async_, transport, limit),
                     usage,
+                    messages,
                 )
 
     @asynccontextmanager
     async def _achat(
         self, name: str, data_class: str, purpose: str, payload, schema=None
     ):
-        config, endpoint, inputs, limit = self._admit(name, data_class, payload, schema)
+        config, endpoint, inputs, limit, messages = self._admit(
+            name, data_class, payload, schema
+        )
         scope = (
             self.meter.ameasure(
                 purpose,
@@ -830,7 +878,7 @@ class ModelRouter:
         )
         async with scope as usage:
             if name in self.replay:
-                yield _uncached(self.replay[name]()), usage
+                yield _uncached(self.replay[name]()), usage, messages
                 return
             sync, async_, transport = self._clients(
                 config, endpoint, data_class, inputs, limit, usage
@@ -842,6 +890,7 @@ class ModelRouter:
                             config, endpoint, sync, async_, transport, limit
                         ),
                         usage,
+                        messages,
                     )
 
     def structured(

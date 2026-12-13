@@ -124,6 +124,78 @@ class PrepareTest(unittest.TestCase):
             [run for run in runs.traced_runs if MARKER in repr(run.inputs)], []
         )
 
+    def test_debug_tracing_and_environment_hooks_see_no_prepared_content(self):
+        from contextvars import ContextVar
+
+        from langchain_core.runnables import RunnableLambda
+        from langchain_core.tracers.context import (
+            _configure_hooks,
+            register_configure_hook,
+        )
+        from langchain_core.tracers.langchain import LangChainTracer
+        from langsmith.utils import get_env_var
+
+        seen: list[str] = []
+
+        class HostHook(Recorder):
+            def __init__(self):
+                super().__init__()
+                self.seen = seen
+
+            def on_text(self, text, **kwargs):
+                seen.append(text)
+
+        def posted(tracer, run):
+            # What the host's LangSmith tracer would send, kept local.
+            if not run.extra.get("__disabled"):
+                seen.append(repr(run.inputs) + repr(run.outputs))
+
+        # A host library that turns its handler on from the environment.
+        register_configure_hook(
+            ContextVar("synthetic_host_hook", default=None),
+            True,
+            HostHook,
+            "AIFW_SYNTHETIC_HOST_HOOK",
+        )
+        self.addCleanup(_configure_hooks.pop)
+        output = io.StringIO()
+        router = replay_router({"documents.extract": (Answer, {"answer": "made-up"})})
+        streams = with_replay(
+            {
+                "documents.extract": lambda: GenericFakeChatModel(
+                    messages=iter([AIMessage(content="made-up reply")])
+                )
+            }
+        )
+        formatter = RunnableLambda(lambda text: [("user", text)])
+        environment = {
+            "AIFW_SYNTHETIC_HOST_HOOK": "true",
+            "LANGSMITH_TRACING": "true",
+            "LANGSMITH_API_KEY": "synthetic-key",
+            # A closed local port: no tracer can reach a real service.
+            "LANGSMITH_ENDPOINT": "http://127.0.0.1:9",
+        }
+        # LangSmith caches environment reads; keep this test's values in it.
+        get_env_var.cache_clear()
+        self.addCleanup(get_env_var.cache_clear)
+        set_debug(True)
+        try:
+            with (
+                patch.dict("os.environ", environment),
+                patch.object(LangChainTracer, "_persist_run_single", posted),
+                patch.object(LangChainTracer, "_update_run_single", posted),
+                redirect_stdout(output),
+            ):
+                chat = streams.chat_model(
+                    "documents.extract", "invoice", prepare=formatter.invoke
+                )
+                list(chat.stream(MARKER))
+                router.structured("documents.extract", "invoice", Answer).invoke(MARKER)
+        finally:
+            set_debug(False)
+        self.assertNotIn(MARKER, output.getvalue())
+        self.assertEqual([text for text in seen if MARKER in text], [])
+
 
 class DecodingBoundaryTest(unittest.TestCase):
     def test_malformed_structured_output_is_content_free(self):
@@ -257,6 +329,116 @@ class SecondRoundBoundaryTest(unittest.TestCase):
                 router.structured("documents.extract", "invoice", Answer).invoke(
                     [("user", [{"type": "text", "text": "Read it"}, block])]
                 )
+
+
+class CanonicalMediaTest(unittest.TestCase):
+    PHOTO = "iVBORw0KGgo="
+    ELSEWHERE = "https://example.invalid/photo.png"
+
+    def router(self, received: list):
+        class SeenChat(GenericFakeChatModel):
+            def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+                received.append(messages)
+                return super()._generate(messages, stop, run_manager, **kwargs)
+
+        return with_replay(
+            {
+                "documents.extract": lambda: SeenChat(
+                    messages=iter([AIMessage(content="made-up reply")])
+                )
+            }
+        )
+
+    def test_competing_or_unrecognized_media_forms_are_refused(self):
+        photo = {"mime_type": "image/png", "base64": self.PHOTO}
+        for message in (
+            (
+                "user",
+                [{"type": "image", "source_type": "base64", "data": "QQ==", **photo}],
+            ),
+            (
+                "user",
+                [
+                    {
+                        "type": "image",
+                        **photo,
+                        "source": {"type": "url", "url": self.ELSEWHERE},
+                    }
+                ],
+            ),
+            (
+                "user",
+                [
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:image/png;base64,{self.PHOTO}"},
+                        "source": {"url": self.ELSEWHERE},
+                    }
+                ],
+            ),
+            (
+                "user",
+                [
+                    {
+                        "type": "text",
+                        "text": "Read it",
+                        "source_type": "text",
+                        "url": self.ELSEWHERE,
+                    }
+                ],
+            ),
+            ("user", [{"type": "image", "base64": self.PHOTO}]),
+            AIMessage(
+                content="Heard it",
+                additional_kwargs={"audio": {"id": "audio-synthetic"}},
+            ),
+        ):
+            received: list = []
+            with self.subTest(message=message), self.assertRaises(PolicyDenied):
+                list(
+                    self.router(received)
+                    .chat_model("documents.extract", "invoice")
+                    .stream([message])
+                )
+            self.assertEqual(received, [])
+
+    def test_admitted_media_is_sent_in_one_inline_form(self):
+        received: list = []
+        chat = self.router(received).chat_model("documents.extract", "invoice")
+        inline = {"url": f"data:image/png;base64,{self.PHOTO}"}
+        list(
+            chat.stream(
+                [
+                    (
+                        "user",
+                        [
+                            {"type": "text", "text": "Read both"},
+                            {
+                                "type": "image",
+                                "source_type": "base64",
+                                "data": self.PHOTO,
+                                "mime_type": "image/png",
+                            },
+                            {
+                                "type": "image_url",
+                                "image_url": {**inline, "detail": "low"},
+                            },
+                        ],
+                    ),
+                    AIMessage(content="Read", additional_kwargs={"refusal": None}),
+                ]
+            )
+        )
+        [messages] = received
+        self.assertEqual(
+            messages[0].content,
+            [
+                {"type": "text", "text": "Read both"},
+                {"type": "image_url", "image_url": inline},
+                {"type": "image_url", "image_url": {**inline, "detail": "low"}},
+            ],
+        )
+        self.assertEqual(messages[1].additional_kwargs, {})
 
 
 class RemoteMediaTest(unittest.TestCase):

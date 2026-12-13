@@ -130,7 +130,7 @@ class AnthropicRouteTest(unittest.TestCase):
     def test_the_sdk_client_builds_without_a_send(self):
         with (
             Exchange(REPLY) as exchange,
-            _router()._chat("writer", "invoice", "test", "made-up") as (model, _),
+            _router()._chat("writer", "invoice", "test", "made-up") as (model, _, _),
         ):
             from langchain_anthropic import ChatAnthropic
 
