@@ -3,6 +3,7 @@ import unittest
 from decimal import Decimal
 from importlib.util import find_spec
 from pathlib import Path
+from typing import Any
 from unittest.mock import Mock, patch
 
 import httpx
@@ -118,6 +119,74 @@ class FoundationTest(unittest.TestCase):
                 },
             ),
         )
+
+    def test_signs_graphemes_and_shared_spans_are_checked(self):
+        located = (
+            PageQuote(document_id="made-up", page=1, quote="Refund - 840"),
+            PageQuote(document_id="made-up", page=1, quote="Credit ( 840 )"),
+            PageQuote(document_id="made-up", page=1, quote="नाम रामा"),
+            PageQuote(document_id="made-up", page=1, quote="वर्ग क्षमा"),
+            PageQuote(document_id="made-up", page=1, quote="Debit 100"),
+            PageQuote(document_id="made-up", page=1, quote="Debit 100 Balance 100"),
+        )
+
+        def row(quote: str) -> Field[Any]:
+            cells = {"debit": "100", "balance": "100"}
+            return Field[Any](
+                status="found",
+                value=(cells,),
+                raw=(cells,),
+                proofs=(PageQuote(document_id="made-up", page=1, quote=quote),),
+            )
+
+        report = check_proofs(
+            {
+                "separated_sign": found("840", "Refund - 840"),
+                "bracketed": found("840", "Credit ( 840 )"),
+                "partial_vowel": found("राम", "नाम रामा"),
+                "before_virama": found("क", "वर्ग क्षमा"),
+                "shared_number": row("Debit 100"),
+                "two_numbers": row("Debit 100 Balance 100"),
+            },
+            located,
+        )
+        self.assertEqual(
+            report.failed,
+            {
+                "separated_sign": "value_not_in_quote",
+                "bracketed": "value_not_in_quote",
+                "partial_vowel": "value_not_in_quote",
+                "before_virama": "value_not_in_quote",
+                "shared_number": "value_not_in_quote: item 0",
+            },
+        )
+
+    def test_identical_rows_in_separate_blocks_are_distinct(self):
+        class Receipt(BaseModel):
+            items: list[str]
+
+        located = (
+            PageQuote(document_id="made-up", page=1, quote="Tea 40"),
+            PageQuote(document_id="made-up", page=1, quote="Tea 40"),
+        )
+
+        class Lines:
+            def read(self, source):
+                return located
+
+        def answer(*places: int):
+            entry = {"value": "Tea 40", "source_value": "Tea 40"}
+            return {"items": [{**entry, "location": place} for place in places]}
+
+        kind = DocumentType("receipt", Receipt, "Read the receipt items.")
+        source = SourceRef("made-up", "text/plain", "invoice", b"")
+        for places, status in (((0, 1), "found"), ((0, 0), "cannot_read")):
+            with self.subTest(places=places):
+                router = replay_router(
+                    {"documents.extract": (Candidates, {"fields": answer(*places)})}
+                )
+                draft = extract(source, kind, Lines(), router)
+                self.assertEqual(draft.fields["items"].status, status)
 
     def test_unproven_value_becomes_cannot_read_and_needs_check(self):
         kind = DocumentType(

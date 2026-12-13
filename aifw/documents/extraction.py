@@ -182,39 +182,46 @@ def _item_type(schema: FieldInfo) -> Any:
     return get_args(schema.annotation)[0]
 
 
+Selected = tuple[Field[Any], tuple[int, ...]]
+
+
 def _selected(
     candidate: Candidate | list[Candidate | RowCandidate | None] | None,
     name: str,
     schema: FieldInfo,
     locations: Sequence[Proof],
     normalizers: Mapping[str, Normalizer],
-) -> Field[Any]:
+) -> Selected:
+    """The field and, per proof, the index of the reader block it cites."""
     item = _item_type(schema)
     if item is None:
         if not isinstance(candidate, Candidate):
             reason = "missing_value" if candidate is None else "invalid_value"
-            return Field(status="cannot_read", reason=reason)
+            return Field(status="cannot_read", reason=reason), ()
         proof = _proof(candidate.location, {name: candidate}, locations, normalizers)
         if isinstance(proof, str):
-            return Field(status="cannot_read", reason=proof)
+            return Field(status="cannot_read", reason=proof), ()
         raw = candidate.source_value
-        return Field(status="found", value=raw, raw=raw, proofs=(proof,))
+        found = Field(status="found", value=raw, raw=raw, proofs=(proof,))
+        return found, (candidate.location,)
     if not isinstance(candidate, list):
         reason = "missing_value" if candidate is None else "invalid_value"
-        return Field(status="cannot_read", reason=reason)
+        return Field(status="cannot_read", reason=reason), ()
     if not candidate:
-        return Field(status="cannot_read", reason="missing_value")
+        return Field(status="cannot_read", reason="missing_value"), ()
     row = item if isinstance(item, type) and issubclass(item, BaseModel) else None
     raws: list[RawItem] = []
     proofs: list[Proof] = []
     for index, entry in enumerate(candidate):
         picked = _item(entry, name, row, locations, normalizers)
         if isinstance(picked, str):
-            return Field(status="cannot_read", reason=at_item(picked, index))
+            return Field(status="cannot_read", reason=at_item(picked, index)), ()
         raws.append(picked[0])
         proofs.append(picked[1])
-    return Field(
-        status="found", value=tuple(raws), raw=tuple(raws), proofs=tuple(proofs)
+    cited = tuple(entry.location for entry in candidate if entry is not None)
+    return (
+        Field(status="found", value=tuple(raws), raw=tuple(raws), proofs=tuple(proofs)),
+        cited,
     )
 
 
@@ -277,13 +284,16 @@ def form_draft(
 ) -> Draft[F]:
     schemas = doc_type.fields.model_fields
     normalizers = doc_type.normalizers
-    selected = {
+    picked = {
         name: _selected(
             candidates.fields.get(name), name, schema, locations, normalizers
         )
         for name, schema in schemas.items()
     }
-    proof = check_proofs(selected, locations)
+    selected = {name: field for name, (field, _) in picked.items()}
+    proof = check_proofs(
+        selected, locations, cited={name: cited for name, (_, cited) in picked.items()}
+    )
     fields = {
         name: (
             Field(status="cannot_read", reason=proof.failed[name])

@@ -1,8 +1,9 @@
 """Check each found value against the text a reader located."""
 
 import re
-from collections.abc import Iterator, Mapping, Sequence
-from typing import Annotated, Any
+import unicodedata
+from collections.abc import Mapping, Sequence
+from typing import Annotated, Any, TypeAlias
 
 from pydantic import Field as Constraint
 
@@ -52,34 +53,88 @@ def _same_location(proof: Proof, source: Proof) -> bool:
             return False
 
 
-def _complete_span(value: str, text: str, start: int, end: int) -> bool:
+_JOINERS = {"\u200c", "\u200d"}
+_SIGNED = re.compile(r"[+−\-₹$€£(]?\s*\d")
+# A sign or bracket before the digits, even with spaces between, or a digit group.
+_NUMBER_BEFORE = re.compile(r"(?:\d[,.]|[₹$€£]|[+−\-(]\s*)$")
+_NUMBER_AFTER = re.compile(r"[,.]\d")
+
+
+def _joins(char: str) -> bool:
+    """A character that continues a word or a grapheme cluster."""
+    return (
+        char.isalnum()
+        or char == "_"
+        or char in _JOINERS
+        or unicodedata.category(char).startswith("M")
+    )
+
+
+def _complete(span: str, text: str, start: int, end: int) -> bool:
+    if start and _joins(text[start - 1]):
+        return False
+    if end < len(text) and _joins(text[end]):
+        return False
+    if unicodedata.category(text[start]).startswith("M"):
+        return False
+    return not (
+        _SIGNED.match(span)
+        and (_NUMBER_BEFORE.search(text[:start]) or _NUMBER_AFTER.match(text, end))
+    )
+
+
+Span: TypeAlias = tuple[int, int]
+
+
+def _places(value: str, text: str, window: Span) -> list[Span]:
+    """Every complete occurrence of `value` inside the window."""
     span = normalized(value)
     if not span:
-        return False
-    for match in re.finditer(r"(?<!\w)" + re.escape(span) + r"(?!\w)", text):
-        if match.start() < start or match.end() > end:
-            continue
-        before = text[: match.start()]
-        after = text[match.end() :]
-        if re.match(r"[+−\-₹$€£]?\s*\d", span) and (
-            re.search(r"(?:\d[,.]|[+−\-₹$€£])$", before) or re.match(r"[,.]\d", after)
-        ):
-            continue
-        return True
-    return False
+        return []
+    places = []
+    found = text.find(span, window[0])
+    while found != -1 and found + len(span) <= window[1]:
+        if _complete(span, text, found, found + len(span)):
+            places.append((found, found + len(span)))
+        found = text.find(span, found + 1)
+    return places
 
 
-def _occurrences(
-    proof: Proof, located: Sequence[Proof]
-) -> Iterator[tuple[str, int, int]]:
+def _overlaps(place: Span, taken: Sequence[Span]) -> bool:
+    return any(place[0] < end and start < place[1] for start, end in taken)
+
+
+def _assign(spans: Sequence[str], text: str, window: Span, taken: list[Span]):
+    """Distinct places for every span, longest first, or None."""
+    order = sorted(spans, key=len, reverse=True)
+
+    def place(index: int, chosen: list[Span]) -> list[Span] | None:
+        if index == len(order):
+            return chosen
+        for found in _places(order[index], text, window):
+            if not _overlaps(found, taken) and not _overlaps(found, chosen):
+                result = place(index + 1, [*chosen, found])
+                if result is not None:
+                    return result
+        return None
+
+    return place(0, [])
+
+
+Block: TypeAlias = tuple[int, str, Span]
+
+
+def _windows(proof: Proof, located: Sequence[Proof], blocks: Sequence[int]):
+    """Where the proof's quote sits in each candidate reader block."""
     quote = normalized(proof.quote)
     if not quote:
         return
-    for source in located:
+    for index in blocks:
+        source = located[index]
         if _same_location(proof, source):
             text = normalized(source.quote)
             for match in re.finditer(re.escape(quote), text):
-                yield text, match.start(), match.end()
+                yield index, text, (match.start(), match.end())
 
 
 def at_item(reason: str, index: int) -> str:
@@ -87,57 +142,78 @@ def at_item(reason: str, index: int) -> str:
     return f"{reason}: item {index}"
 
 
-def _failure(
-    raw: RawItem | None, occurrences: Sequence[tuple[str, int, int]]
+def _spans(raw: RawItem | None) -> list[str]:
+    return [] if raw is None else [raw] if isinstance(raw, str) else [*raw.values()]
+
+
+def _claim(
+    raw: RawItem | None,
+    windows: Sequence[Block],
+    claimed: dict[int, list[Span]],
 ) -> str | None:
-    if not occurrences:
+    """Claim distinct places for the raw words in one window, or say why not."""
+    if not windows:
         return "proof_failed"
-    spans = [] if raw is None else [raw] if isinstance(raw, str) else [*raw.values()]
-    if not spans or not any(
-        all(_complete_span(span, text, start, end) for span in spans)
-        for text, start, end in occurrences
-    ):
+    spans = _spans(raw)
+    if not spans:
         return "value_not_in_quote"
-    return None
+    for index, text, window in windows:
+        taken = claimed.setdefault(index, [])
+        chosen = _assign(spans, text, window, taken)
+        if chosen is not None:
+            taken.extend(chosen)
+            return None
+    if any(_assign(spans, text, window, []) for _, text, window in windows):
+        return "proof_failed"
+    return "value_not_in_quote"
 
 
-def _field_failure(field: Field[Any], located: Sequence[Proof]) -> str | None:
+def _field_failure(
+    field: Field[Any], located: Sequence[Proof], cited: Sequence[int] | None
+) -> str | None:
+    def blocks(item: int) -> Sequence[int]:
+        if cited is None:
+            return range(len(located))
+        return (cited[item],) if 0 <= cited[item] < len(located) else ()
+
     if not isinstance(field.raw, tuple):
-        for proof in field.proofs:
-            if reason := _failure(field.raw, tuple(_occurrences(proof, located))):
+        for number, proof in enumerate(field.proofs):
+            windows = tuple(_windows(proof, located, blocks(number)))
+            if reason := _claim(field.raw, windows, {}):
                 return reason
         return None
-    seen: list[tuple[Proof, tuple[tuple[str, int, int], ...]]] = []
+    claimed: dict[int, list[Span]] = {}
     for index, (raw, proof) in enumerate(zip(field.raw, field.proofs, strict=True)):
-        occurrences = tuple(_occurrences(proof, located))
-        if (reason := _failure(raw, occurrences)) is not None:
+        windows = tuple(_windows(proof, located, blocks(index)))
+        if (reason := _claim(raw, windows, claimed)) is not None:
             return at_item(reason, index)
-        if any(
-            _same_location(proof, previous)
-            and any(
-                text == other and start < other_end and other_start < end
-                for text, start, end in occurrences
-                for other, other_start, other_end in places
-            )
-            for previous, places in seen
-        ):
-            return at_item("proof_failed", index)
-        seen.append((proof, occurrences))
     return None
 
 
 def check_proofs(
-    fields: Mapping[str, Field[Any]], located: Sequence[Proof]
+    fields: Mapping[str, Field[Any]],
+    located: Sequence[Proof],
+    *,
+    cited: Mapping[str, Sequence[int]] | None = None,
 ) -> ProofReport:
     """Each found field's proofs must sit in located text and quote its raw words.
 
     A list field is checked item by item: each item's words against the proof
-    at the same index. The first failing item fails the whole field.
+    at the same index. The first failing item fails the whole field. Within a
+    field, every populated span needs its own printed place, so two cells or
+    two items cannot rest on one number. `cited` gives, per field, the index
+    of the reader block each proof came from, which keeps identical blocks
+    apart.
     """
     found = {name: field for name, field in fields.items() if field.status == "found"}
     failed = {
         name: reason
         for name, field in found.items()
-        if (reason := _field_failure(field, located)) is not None
+        if (
+            reason := _field_failure(
+                field, located, None if cited is None else cited.get(name)
+            )
+        )
+        is not None
     }
     return ProofReport(checked=len(found), failed=failed)
