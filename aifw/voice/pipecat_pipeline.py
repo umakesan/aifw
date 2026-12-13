@@ -1,13 +1,20 @@
 """Wire Pipecat's two call modes to route-checked socket boundaries."""
 
 import asyncio
-from collections.abc import Callable
-from datetime import UTC, datetime
-from typing import Any, Literal, cast
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from typing import Any, cast
 
 from langchain_core.runnables import RunnableLambda
 from loguru import logger
-from pipecat.frames.frames import EndFrame
+from pipecat.frames.frames import (
+    EndFrame,
+    Frame,
+    InputAudioRawFrame,
+    VADUserStartedSpeakingFrame,
+    VADUserStoppedSpeakingFrame,
+)
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -15,6 +22,7 @@ from pipecat.processors.aggregators.llm_response_universal import (
     LLMContextAggregatorPair,
     LLMUserAggregatorParams,
 )
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.serializers.exotel import ExotelFrameSerializer
 from pipecat.transports.websocket.fastapi import (
     FastAPIWebsocketParams,
@@ -27,7 +35,8 @@ from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 from websockets.asyncio.client import connect
 
-from aifw.voice import CallRecord, Turn, VoiceSession
+from aifw.voice import CallRecord, VoiceSession
+from aifw.voice.turns import TurnClock
 
 
 class _NoRedirectConnection(connect):
@@ -73,6 +82,54 @@ async def _provider_socket(url: str, authorize, **options) -> _CheckedSocket:
         url, proxy=None, open_timeout=10, close_timeout=2, ping_interval=None, **options
     )
     return _CheckedSocket(socket, lambda: authorize(url))
+
+
+class _AudioClock(FrameProcessor):
+    """Count caller audio as it enters and note voice activity on that count."""
+
+    def __init__(self, clock: TurnClock):
+        super().__init__()
+        self.clock = clock
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        await super().process_frame(frame, direction)
+        if isinstance(frame, InputAudioRawFrame):
+            self.clock.hear(frame.num_frames, frame.sample_rate)
+        elif direction == FrameDirection.UPSTREAM:
+            if isinstance(frame, VADUserStartedSpeakingFrame):
+                self.clock.speech_started(frame.start_secs)
+            elif isinstance(frame, VADUserStoppedSpeakingFrame):
+                self.clock.speech_stopped(frame.stop_secs)
+        await self.push_frame(frame, direction)
+
+
+class _QuietPipecat:
+    """Silence Pipecat's logs, which can hold the caller's words, during calls.
+
+    Loguru has no per-call switch, so the silence lasts while any call runs
+    and Pipecat logging is turned back on when the last call ends.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._calls = 0
+
+    @contextmanager
+    def during_call(self) -> Iterator[None]:
+        with self._lock:
+            if self._calls == 0:
+                logger.disable("pipecat")
+            self._calls += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._calls -= 1
+                if self._calls == 0:
+                    logger.enable("pipecat")
+
+
+_QUIET = _QuietPipecat()
 
 
 def _live(session: VoiceSession):
@@ -135,12 +192,16 @@ def _step(session: VoiceSession):
         api_key=key.get_secret_value(),
         base_url=stt_url,
         endpointing="manual",
-        settings=STT.Settings(language=language, model="saaras:v4"),
+        settings=STT.Settings(
+            language=language, model=session.settings.sarvam_stt_model
+        ),
     )
     tts = TTS(
         api_key=key.get_secret_value(),
         url=tts_url,
-        settings=TTS.Settings(language=language, model="bulbul:v3"),
+        settings=TTS.Settings(
+            language=language, model=session.settings.sarvam_tts_model
+        ),
     )
 
     def messages(payload: dict[str, str]):
@@ -159,9 +220,11 @@ def _step(session: VoiceSession):
 
 
 async def run_call(session: VoiceSession) -> CallRecord:
-    # Pipecat DEBUG logging may include incoming text, so keep it out of framework records.
-    logger.disable("pipecat")
+    with _QUIET.during_call():
+        return await _run_call(session)
 
+
+async def _run_call(session: VoiceSession) -> CallRecord:
     line = session.line
 
     def authorize_phone() -> None:
@@ -176,9 +239,11 @@ async def run_call(session: VoiceSession) -> CallRecord:
         ),
     )
     context = LLMContext()
+    clock = TurnClock()
+    heard = _AudioClock(clock)
     if session.settings.mode == "live":
         aggregators = LLMContextAggregatorPair(context, realtime_service_mode=True)
-        processors = [transport.input(), aggregators.user(), _live(session)]
+        processors = [transport.input(), heard, aggregators.user(), _live(session)]
     else:
         stt, vad, reply, tts = _step(session)
         aggregators = LLMContextAggregatorPair(
@@ -190,37 +255,28 @@ async def run_call(session: VoiceSession) -> CallRecord:
                 ),
             ),
         )
-        processors = [transport.input(), stt, aggregators.user(), reply, tts]
+        processors = [transport.input(), heard, stt, aggregators.user(), reply, tts]
 
-    started_at = datetime.now(UTC)
-    turns: list[Turn] = []
+    @aggregators.user().event_handler("on_user_turn_started")
+    async def user_started(aggregator, strategy):
+        clock.started("caller")
 
-    def capture(message, speaker: Literal["caller", "assistant"]) -> None:
-        if not message.content or not message.content.strip():
-            return
-        try:
-            turn_started = datetime.fromisoformat(message.timestamp)
-        except (TypeError, ValueError):
-            return
-        if turn_started.tzinfo is None:
-            turn_started = turn_started.replace(tzinfo=UTC)
-        start_ms = max(0, round((turn_started - started_at).total_seconds() * 1000))
-        end_ms = max(
-            start_ms + 1, round((datetime.now(UTC) - started_at).total_seconds() * 1000)
-        )
-        turns.append(
-            Turn(
-                speaker=speaker, start_ms=start_ms, end_ms=end_ms, text=message.content
-            )
-        )
+    @aggregators.user().event_handler("on_user_turn_stopped")
+    async def user_stopped(aggregator, strategy, message):
+        clock.stopped("caller")
 
     @aggregators.user().event_handler("on_user_turn_message_added")
-    async def user_turn(aggregator, message):
-        capture(message, "caller")
+    async def user_said(aggregator, message):
+        clock.said("caller", message.content or "")
+
+    @aggregators.assistant().event_handler("on_assistant_turn_started")
+    async def assistant_started(aggregator):
+        clock.started("assistant")
 
     @aggregators.assistant().event_handler("on_assistant_turn_stopped")
-    async def assistant_turn(aggregator, message):
-        capture(message, "assistant")
+    async def assistant_stopped(aggregator, message):
+        clock.said("assistant", message.content or "")
+        clock.stopped("assistant")
 
     pipeline = Pipeline([*processors, transport.output(), aggregators.assistant()])
     worker = PipelineWorker(
@@ -248,6 +304,6 @@ async def run_call(session: VoiceSession) -> CallRecord:
     return CallRecord(
         session_id=line.session_id,
         mode=session.settings.mode,
-        turns=tuple(sorted(turns, key=lambda turn: turn.start_ms)),
+        turns=clock.turns(),
         ended="failed" if failed else "caller_hung_up" if disconnected else "goodbye",
     )

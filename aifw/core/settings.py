@@ -40,6 +40,8 @@ class VoiceSection(Contract):
     realtime_key_name: NonEmpty | None = None
     stt_service: NonEmpty = "sarvam-stt"
     tts_service: NonEmpty = "sarvam-tts"
+    sarvam_stt_model: NonEmpty = "saaras:v4"
+    sarvam_tts_model: NonEmpty = "bulbul:v3"
     sarvam_key_name: NonEmpty | None = None
     max_call_seconds: Positive = 900
 
@@ -157,6 +159,8 @@ def load_installation(
             realtime_key=secret("Voice", voice.realtime_key_name),
             stt_service=voice.stt_service,
             tts_service=voice.tts_service,
+            sarvam_stt_model=voice.sarvam_stt_model,
+            sarvam_tts_model=voice.sarvam_tts_model,
             sarvam_key=secret("Voice", voice.sarvam_key_name),
             max_call_seconds=voice.max_call_seconds,
         ),

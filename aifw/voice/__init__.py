@@ -14,6 +14,7 @@ from aifw.policy import Denied, Policy, PolicyDenied
 F = TypeVar("F", bound=BaseModel)
 VoiceMode = Literal["live", "step"]
 VoiceLanguage = Literal["kn-IN", "ta-IN", "en-IN"]
+Speaker = Literal["caller", "assistant"]
 
 
 @dataclass(frozen=True)
@@ -40,12 +41,14 @@ class VoiceSettings:
     realtime_key: SecretStr | None = None
     stt_service: str = "sarvam-stt"
     tts_service: str = "sarvam-tts"
+    sarvam_stt_model: str = "saaras:v4"
+    sarvam_tts_model: str = "bulbul:v3"
     sarvam_key: SecretStr | None = None
     max_call_seconds: float = 900
 
 
 class Turn(Contract):
-    speaker: Literal["caller", "assistant"]
+    speaker: Speaker
     start_ms: int
     end_ms: int
     text: str

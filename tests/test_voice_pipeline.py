@@ -10,6 +10,7 @@ import subprocess
 import unittest
 from io import BytesIO
 from time import perf_counter
+from types import FunctionType
 from wave import open as wave_open
 
 from examples.vismaye_call import CALLER, plan
@@ -306,6 +307,70 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
             server.should_exit = True
             await asyncio.wait_for(server_task, 6)
             listen.close()
+
+    def test_step_services_use_the_settings_file_models(self):
+        from test_voice import step_voice
+
+        from aifw.core.models import ModelRoute, ModelRouter, Selection
+        from aifw.policy import DataRule, Policy, Route
+        from aifw.voice import PhoneLine, VoiceSession
+        from aifw.voice.pipecat_pipeline import _step
+
+        endpoints = {
+            "sarvam-stt": "ws://127.0.0.1:9/stt",
+            "sarvam-tts": "ws://127.0.0.1:9/tts",
+            "model": "http://127.0.0.1:9/model",
+        }
+        rules = DataRule(services=set(endpoints), countries={"local"}, max_keep_days=0)
+        policy = Policy(
+            {
+                name: Route(
+                    service=name,
+                    endpoint=endpoint,
+                    countries={"local"},
+                    keeps_data_days=0,
+                )
+                for name, endpoint in endpoints.items()
+            },
+            {"call_audio": rules, "call_text": rules},
+        )
+        models = ModelRouter(
+            policy,
+            {"fixture": ModelRoute("openai", "model", "synthetic")},
+            {"voice.reply": Selection("fixture")},
+        )
+        line = PhoneLine(object(), "synthetic-call", "synthetic-stream", "ws://phone")
+        voice = step_voice("saaras:v3-realtime", "bulbul:v3-beta")
+        stt, _, _, tts = _step(VoiceSession(line, plan(), policy, models, voice))
+        self.assertEqual(
+            (stt.settings.model, tts.settings.model),
+            ("saaras:v3-realtime", "bulbul:v3-beta"),
+        )
+
+    def test_pipecat_logs_return_when_the_last_call_ends(self):
+        from loguru import logger
+
+        from aifw.voice.pipecat_pipeline import _QUIET
+
+        records: list[str] = []
+        sink = logger.add(records.append, level="DEBUG", filter="pipecat")
+        log = FunctionType(
+            (lambda text: pipecat_logger.debug(text)).__code__,  # noqa: F821
+            {"__name__": "pipecat.synthetic", "pipecat_logger": logger},
+        )
+
+        try:
+            with _QUIET.during_call():
+                with _QUIET.during_call():
+                    log("made-up words in a nested call")
+                log("made-up words in the outer call")
+            log("made-up line after the calls")
+        finally:
+            logger.remove(sink)
+        self.assertEqual(
+            [record.record["message"] for record in records],
+            ["made-up line after the calls"],
+        )
 
     async def test_realtime_turn_and_interruption(self):
         await self._run("live")
