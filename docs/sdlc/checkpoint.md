@@ -37,7 +37,7 @@ Store: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state
 - S10 Python dependency decision board: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/boards/S10-python-floor.html - sha256 dfe02340a80a
 - S10 dependency verification: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/evidence/python-floor-verification-042.md - sha256 e25bcefdfa89
 - Architect sketch addendum (step 7, information only): /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/design/08-architect-sketch.md - sha256 47a0b9d801e8
-- Issues found during the correction build: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/evidence/issues.md - sha256 a369713dbf0b
+- Issues found during the correction build: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/evidence/issues.md - sha256 7b74f208445f
 - C5a work held on a side branch (I-3): /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/evidence/C5a-uncommitted.patch - sha256 5c12ac4cd46e
 - Review round 1 triage: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/evidence/reviews/triage-round1.md - sha256 ac1d729bdd74
 - Resume note for the move to Codex (inbox 048-050): /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/evidence/codex-resume-048.md - sha256 a997bb0f5486
@@ -50,10 +50,11 @@ Store: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state
 - Astra per-unit technical and security verdict: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/evidence/reviews/verdict-astra-052.md - sha256 ff8e41b8faf2
 - Astra findings triage and proposed fix order: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/evidence/reviews/triage-astra-052.md - sha256 105de42b53a6
 - U09 paired loopback and direct extraction baseline: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/evidence/C9-loopback-baseline/result.json - sha256 2d2de56a22e7
-- Astra correction follow-up design (architect, information only): /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/design/09-astra-corrections.md - sha256 bc292589aa56
+- Astra correction follow-up design (architect, information only): /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/design/09-astra-corrections.md - sha256 72f2b95e9981
 - Astra round pre-check-in record at 47919c0: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/evidence/astra-round/R-gate-summary.md - sha256 0b4619cdce3e
 - Triage of the A1-A6 and F1 reviews: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/evidence/reviews/triage-round-A.md - sha256 665425a1710f
-- Resume note for the second correction round: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/evidence/astra-round/resume-round-B.md - sha256 70a2eb6161cd
+- Resume note for the second correction round: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/evidence/astra-round/resume-round-B.md - sha256 c28f15ef1be0
+- A10 rest and A12 Voice evidence: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/evidence/astra-round/A12-voice-runs.md - sha256 80d0584c6816
 
 ## Open question
 (none)
@@ -93,25 +94,25 @@ Plan units:
 - A7: done (66e62a4)
 - A8: done (595c137)
 - A9: done (3699c48)
-- A10: done (859f69b)
+- A10: done (0cdc814)
 - A11: done (0105456)
-- A12: planned
+- A12: done (0cdc814)
 In flight:
 - none
-Git (at last save): branch fm/aifw-framework-sdlc; last commit 859f69b Read each provider's output ceiling from its own request field
+Git (at last save): branch fm/aifw-framework-sdlc; last commit 0cdc814 End Voice calls as failed unless they finish cleanly, and place replies at the phone socket
 
 ## Versions seen
 brainstorming 7.0.0, grill-me sha-74147eb6, pstack 0.9.184, impeccable 4.8.0
 
 ## Recent history
-- 2026-12-13 16:00 IST unit A11 done 0105456
-- 2026-12-13 16:00 IST phase -> executing
 - 2026-12-13 16:01 IST unit A9 done 3699c48
 - 2026-12-13 16:01 IST phase -> executing
 - 2026-12-13 16:09 IST unit A8 done 595c137
 - 2026-12-13 16:09 IST phase -> executing
 - 2026-12-13 16:11 IST unit A10 done 859f69b
 - 2026-12-13 16:11 IST parked by Claude Opus (worker): Claude quota near its limit; Codex out until 14:58Z
+- 2026-12-13 19:21 IST unit A10 done 0cdc814
+- 2026-12-13 19:21 IST unit A12 done 0cdc814
 
 ## Resume
 In this project, in any new session: invoke the skill with "resume".
