@@ -75,13 +75,23 @@ _CEILING_PATHS: dict[str, tuple[tuple[str, ...], ...]] = {
 }
 
 
-def _output_ceiling(body: bytes, provider: str) -> int | None:
-    """The positive output ceiling at the provider's own field, if present."""
+# The OpenAI adapter sends some models to the Responses API, with its own field.
+_RESPONSES_CEILING = (("max_output_tokens",),)
+
+
+def _output_ceiling(body: bytes, provider: str, operation: str = "") -> int | None:
+    """The positive output ceiling at the field that this provider and operation
+    honour, if present."""
     try:
         request = json.loads(body)
     except ValueError:
         return None
-    for path in _CEILING_PATHS.get(provider, ()):
+    paths = _CEILING_PATHS.get(provider, ())
+    if provider in {"openai", "vercel"} and operation.rstrip("/").endswith(
+        "/responses"
+    ):
+        paths = _RESPONSES_CEILING
+    for path in paths:
         value: object = request
         for key in path:
             value = value.get(key) if isinstance(value, dict) else None
@@ -113,11 +123,11 @@ class _ModelTransport(httpx.BaseTransport, httpx.AsyncBaseTransport):
         self.max_output_tokens = max_output_tokens
         self.usage = usage
 
-    def _check(self, body: bytes) -> None:
+    def _check(self, body: bytes, operation: str) -> None:
         if self.max_request_bytes is not None and len(body) > self.max_request_bytes:
             raise LimitReached("Serialized request exceeds the reserved input bound")
         if self.max_output_tokens is not None:
-            ceiling = _output_ceiling(body, self.provider)
+            ceiling = _output_ceiling(body, self.provider, operation)
             if ceiling is None or ceiling > self.max_output_tokens:
                 raise LimitReached("Request lacks the reserved output ceiling")
 
@@ -126,12 +136,12 @@ class _ModelTransport(httpx.BaseTransport, httpx.AsyncBaseTransport):
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         if self._checked():
-            self._check(request.read())
+            self._check(request.read(), request.url.path)
         return send_recorded(self.usage, lambda: self.sync.handle_request(request))
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         if self._checked():
-            self._check(await request.aread())
+            self._check(await request.aread(), request.url.path)
         return await asend_recorded(
             self.usage, lambda: self.async_.handle_async_request(request)
         )
@@ -170,7 +180,7 @@ def _provider_chat(
             model=config.model,
             base_url=endpoint,
             api_key=config.api_key,
-            max_tokens=max_output_tokens,
+            max_completion_tokens=max_output_tokens,
             max_retries=0,
             cache=False,
             http_client=sync,
@@ -497,11 +507,11 @@ class _SealedCall(Runnable[Any, Any]):
         with self.router._chat(
             name, self.data_class, self.purpose, payload, self.schema
         ) as (model, usage):
+            # Binding errors are configuration errors, not output: keep them out.
+            structured = model.with_structured_output(self.schema, include_raw=True)
             refused = False
             try:
-                result = model.with_structured_output(
-                    self.schema, include_raw=True
-                ).invoke(payload, _inner_config(usage))
+                result = structured.invoke(payload, _inner_config(usage))
             except (ModelRefusalError, ValueError):
                 # SDK decoding errors can carry the response; keep only the fact.
                 refused = True
@@ -514,11 +524,11 @@ class _SealedCall(Runnable[Any, Any]):
         async with self.router._achat(
             name, self.data_class, self.purpose, payload, self.schema
         ) as (model, usage):
+            # Binding errors are configuration errors, not output: keep them out.
+            structured = model.with_structured_output(self.schema, include_raw=True)
             refused = False
             try:
-                result = await model.with_structured_output(
-                    self.schema, include_raw=True
-                ).ainvoke(payload, _inner_config(usage))
+                result = await structured.ainvoke(payload, _inner_config(usage))
             except (ModelRefusalError, ValueError):
                 refused = True
             if refused:

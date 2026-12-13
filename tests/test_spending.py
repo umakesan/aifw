@@ -225,9 +225,13 @@ class MeterTest(unittest.TestCase):
             ("anthropic", {"max_output_tokens": 10}, False),
             ("google_genai", {"max_tokens": 10}, False),
             ("openai", {"max_tokens": 0}, False),
+            ("openai", {"max_output_tokens": 10}, False),
+            ("openai", {"max_output_tokens": 10}, True, "/replay/responses"),
+            ("vercel", {"max_output_tokens": 10}, True, "/replay/responses"),
+            ("openai", {"max_completion_tokens": 10}, False, "/replay/responses"),
         )
-        for provider, body, sent in cases:
-            with self.subTest(provider=provider, body=body):
+        for provider, body, sent, *path in cases:
+            with self.subTest(provider=provider, body=body, path=path):
                 answered: list[bytes] = []
                 inner = httpx.MockTransport(
                     lambda request, answered=answered: (
@@ -242,7 +246,9 @@ class MeterTest(unittest.TestCase):
                     provider=provider,
                 )
                 request = httpx.Request(
-                    "POST", "http://127.0.0.1:9/replay", json={"model": "x", **body}
+                    "POST",
+                    "http://127.0.0.1:9" + (path[0] if path else "/replay"),
+                    json={"model": "x", **body},
                 )
                 if sent:
                     transport.handle_request(request)

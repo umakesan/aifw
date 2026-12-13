@@ -244,7 +244,7 @@ class AnthropicRouteTest(unittest.TestCase):
     def test_a_transport_refusal_reaches_the_caller_as_itself(self):
         from aifw.core.models import _ModelTransport
 
-        def refuse(self, body):
+        def refuse(self, body, operation):
             raise LimitReached("Serialized request exceeds the reserved input bound")
 
         route = ModelRoute("anthropic", "replay", "synthetic", SecretStr("fixture"))

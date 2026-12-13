@@ -218,6 +218,22 @@ class SecondRoundBoundaryTest(unittest.TestCase):
             check.supported("question", claim, excerpt)
         self.assertNotIsInstance(raised.exception, ModelOutputInvalid)
 
+    def test_a_schema_the_provider_cannot_bind_is_not_reported_as_bad_output(self):
+        class Unbindable(GenericFakeChatModel):
+            def bind_tools(self, tools, **kwargs):
+                raise ValueError("synthetic unsupported tool schema")
+
+        router = with_replay(
+            {"documents.extract": lambda: Unbindable(messages=iter([]))}
+        )
+        call = router.structured("documents.extract", "invoice", Answer)
+        with self.assertRaises(ValueError) as raised:
+            call.invoke("x")
+        self.assertNotIsInstance(raised.exception, ModelOutputInvalid)
+        with self.assertRaises(ValueError) as raised:
+            asyncio.run(call.ainvoke("x"))
+        self.assertNotIsInstance(raised.exception, ModelOutputInvalid)
+
     def test_model_bound_callbacks_see_nothing(self):
         recorder = Recorder()
 
