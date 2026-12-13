@@ -193,3 +193,11 @@ Append-only. A change adds a new entry that supersedes the old one.
 - Why: Every product gets clean statements in its records with the same save-exactly-once guarantee, and no product can forget the step.
 - Affects: C5 kit store and document_job; UAT-11.1 and UAT-12.1 evidence; new unit C5a
 - Status: active
+
+## BD-025 - 2026-12-13 - The send gate accepts the country value global
+- Decision: Policy accepts global as its own country value. A rule must list global by name for a route that declares it; global never matches through a two-letter rule. The Cloudflare route tests use global as design 3.4 says.
+- Options: A: accept global as its own value; B: drop global from the design
+- Decided by: captain (via firstmate) - "Captain chose option A, accept global: the send gate accepts global as its own country value; a rule must list global by name for a route that declares it, and global never matches through a two-letter rule. Switch the Cloudflare route tests to global as design 3.4 says, record the answer in issues.md I-2, and continue the plan. | Firstmate inbox 046" | issue I-2, state/docs/evidence/issues.md
+- Why: Matches approved design 3.4 and keeps worldwide services blocked unless a rule names global on purpose.
+- Affects: aifw/policy admit; C6 Cloudflare tests; new unit C6a
+- Status: active
