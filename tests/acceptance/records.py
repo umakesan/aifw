@@ -22,6 +22,7 @@ PRODUCT_TABLES = {
     "langchain_pg_collection",
 }
 COLUMNS = {
+    "aifw_product_conversions": "conversion_key status_link",
     "checkpoint_migrations": "v",
     "checkpoints": "thread_id checkpoint_ns checkpoint_id parent_checkpoint_id type checkpoint metadata",
     "checkpoint_blobs": "thread_id checkpoint_ns channel version type blob",
