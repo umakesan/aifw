@@ -265,3 +265,11 @@ Append-only. A change adds a new entry that supersedes the old one.
 - Why: Captain accepted the built behavior as the design
 - Affects: Design 01 §1.7 usage rows; no code
 - Status: active
+
+## BD-034 - 2026-12-13 - Fix the Anthropic route with an httpx2 guarded transport
+- Decision: Option A for issue I-4: give the Anthropic SDK httpx2 clients whose transport sends through the same guarded model transport (policy gate, size and ceiling checks, spending cap), add a no-send construction test, and include it in the Codex round-2 review. Done in A13 (3c8dc9d).
+- Options: A httpx2 guarded transport (recommended); B remove Anthropic from the supported list for this release
+- Decided by: captain (via firstmate) - ""Option a" | Firstmate inbox 060 (decision key aifw-anthropic-httpx2)" | aifw/core/httpx2_bridge.py; aifw/core/models.py _provider_chat; issues.md I-4
+- Why: The pinned anthropic 2.20.0 accepts only httpx2 clients, so the route could not build its client
+- Affects: Anthropic provider route; tests/test_anthropic_route.py; proof venv gains the pinned Anthropic SDK
+- Status: active

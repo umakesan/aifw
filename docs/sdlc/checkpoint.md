@@ -55,6 +55,7 @@ Store: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state
 - Triage of the A1-A6 and F1 reviews: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/evidence/reviews/triage-round-A.md - sha256 665425a1710f
 - Resume note for the second correction round: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/evidence/astra-round/resume-round-B.md - sha256 c28f15ef1be0
 - A10 rest and A12 Voice evidence: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/evidence/astra-round/A12-voice-runs.md - sha256 80d0584c6816
+- A13 Anthropic route evidence: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/evidence/astra-round/A13-anthropic-route.md - sha256 11e4db2bdd13
 
 ## Open question
 (none)
@@ -97,15 +98,15 @@ Plan units:
 - A10: done (0cdc814)
 - A11: done (0105456)
 - A12: done (0cdc814)
+- A13: done (3c8dc9d)
 In flight:
 - none
-Git (at last save): branch fm/aifw-framework-sdlc; last commit c03dcdc Checkpoint the end of the second correction round
+Git (at last save): branch fm/aifw-framework-sdlc; last commit 3c8dc9d Send the Anthropic route through the guarded transport with httpx2 clients
 
 ## Versions seen
 brainstorming 7.0.0, grill-me sha-74147eb6, pstack 0.9.184, impeccable 4.8.0
 
 ## Recent history
-- 2026-12-13 16:01 IST unit A9 done 3699c48
 - 2026-12-13 16:01 IST phase -> executing
 - 2026-12-13 16:09 IST unit A8 done 595c137
 - 2026-12-13 16:09 IST phase -> executing
@@ -113,6 +114,7 @@ brainstorming 7.0.0, grill-me sha-74147eb6, pstack 0.9.184, impeccable 4.8.0
 - 2026-12-13 16:11 IST parked by Claude Opus (worker): Claude quota near its limit; Codex out until 14:58Z
 - 2026-12-13 19:21 IST unit A10 done 0cdc814
 - 2026-12-13 19:21 IST unit A12 done 0cdc814
+- 2026-12-13 20:28 IST unit A13 done 3c8dc9d
 
 ## Resume
 In this project, in any new session: invoke the skill with "resume".
