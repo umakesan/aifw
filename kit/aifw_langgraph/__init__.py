@@ -1,32 +1,89 @@
-"""Optional durable work for applications that use the framework."""
+"""Optional durable work for applications that use the framework.
+
+Job state holds only the job id and the draft revision. Customer content
+stays in the product's own storage: sources and call records are loaded by
+job id, and step output goes to the product's `Staging`.
+"""
 
 from collections.abc import Callable, Sequence
-from hashlib import blake2b
-from typing import TypedDict
+from dataclasses import dataclass
+from typing import Any, TypedDict, TypeVar, cast
 
 import httpx
+from langchain_core.runnables import RunnableConfig
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.postgres import PostgresSaver
 from langgraph.graph import END, START, StateGraph
+from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import RetryPolicy
-from psycopg import connect
+from pydantic import BaseModel, TypeAdapter
 
-from aifw.documents import Draft
-from aifw_langgraph.store import Finalizer, PostgresReviewStore, ReviewStore
+from aifw.core.contracts import Proof, Scope
+from aifw.core.models import ModelRouter
+from aifw.documents import DocumentType, Reader, SourceRef
+from aifw.documents.extraction import Candidates, form_draft, select_fields
+from aifw.knowledge import ApprovedSource, Knowledge
+from aifw.voice import CallPlan, CallRecord, call_notes
+from aifw_langgraph.store import (
+    Decision,
+    DecisionId,
+    DraftRevision,
+    Finalizer,
+    PostgresReviewStore,
+    PostgresTx,
+    ReviewId,
+    ReviewItem,
+    ReviewStore,
+    SaveOnceKey,
+    Staging,
+    load_draft,
+)
 
 __all__ = [
+    "Decision",
+    "DecisionId",
+    "DraftRevision",
+    "Finalizer",
+    "IndexSource",
+    "JobState",
     "PostgresReviewStore",
+    "PostgresTx",
+    "ReviewId",
+    "ReviewItem",
+    "ReviewStore",
+    "SaveOnceKey",
+    "Staging",
+    "call_notes_job",
     "checkpointer",
     "dispatch_pending",
     "document_job",
     "finalize_job",
+    "load_draft",
+    "reindex_job",
     "retrying_job",
     "run_job",
 ]
 
+F = TypeVar("F", bound=BaseModel)
+Tx = TypeVar("Tx")
+
 
 class JobState(TypedDict, total=False):
     job_id: str
-    draft_revision: str
+    draft_revision: DraftRevision
+
+
+Step = Callable[[str], JobState | None]
+Job = CompiledStateGraph[JobState, None, JobState, JobState]
+
+_LOCATIONS: TypeAdapter[tuple[Proof, ...]] = TypeAdapter(tuple[Proof, ...])
+
+
+@dataclass(frozen=True)
+class IndexSource:
+    source: SourceRef
+    approval: ApprovedSource
+    scope: Scope
 
 
 def checkpointer(dsn: str):
@@ -38,87 +95,153 @@ def _retryable(error: Exception) -> bool:
     return isinstance(error, (ConnectionError, TimeoutError, httpx.TransportError))
 
 
-def retrying_job(
-    steps: Sequence[tuple[str, Callable[[str], None]]],
-    saver: PostgresSaver,
-):
+def retrying_job(steps: Sequence[tuple[str, Step]], saver: BaseCheckpointSaver) -> Job:
+    """Run steps in order, each retried and checkpointed by job id."""
     if not steps:
         raise ValueError("A long job needs at least one step")
     graph = StateGraph(JobState)
-    last = START
+    previous = START
     for name, step in steps:
 
-        def run(state: JobState, operation=step) -> JobState:
-            operation(state["job_id"])
-            return {}
+        def run(state: JobState, operation: Step = step) -> JobState:
+            return operation(state["job_id"]) or {}
 
         graph.add_node(
             name, run, retry_policy=RetryPolicy(max_attempts=3, retry_on=_retryable)
         )
-        graph.add_edge(last, name)
-        last = name
-    graph.add_edge(last, END)
+        graph.add_edge(previous, name)
+        previous = name
+    graph.add_edge(previous, END)
     return graph.compile(checkpointer=saver)
+
+
+def _save_steps(
+    doc_type: DocumentType[F], store: ReviewStore[Any], staging: Staging, step: str
+) -> list[tuple[str, Step]]:
+    """Clear staging in its own step, so a restart of `save` still finds the draft."""
+
+    def save(job_id: str) -> JobState:
+        draft = load_draft(doc_type, staging.staged(job_id, step))
+        return {"draft_revision": store.save_draft(job_id, draft)}
+
+    return [("save", save), ("clear", staging.drop_staged)]
 
 
 def document_job(
-    prepare_draft: Callable[[str], Draft],
-    store: ReviewStore,
-    saver: PostgresSaver,
-):
-    def prepare_and_save(state: JobState) -> JobState:
-        job_id = state["job_id"]
-        revision = store.save_draft(job_id, prepare_draft(job_id))
-        return {"draft_revision": revision}
+    sources: Callable[[str], SourceRef],
+    doc_type: DocumentType[F],
+    reader: Reader,
+    models: ModelRouter,
+    store: ReviewStore[Any],
+    staging: Staging,
+    saver: BaseCheckpointSaver,
+) -> Job:
+    """Read, select, check and save a job's document for review.
 
-    graph = StateGraph(JobState)
-    graph.add_node(
-        "prepare_and_save",
-        prepare_and_save,
-        retry_policy=RetryPolicy(max_attempts=3, retry_on=_retryable),
+    `sources` loads the job's document from the product's storage.
+    """
+
+    def located(job_id: str) -> tuple[Proof, ...]:
+        return _LOCATIONS.validate_json(staging.staged(job_id, "read"))
+
+    def read(job_id: str) -> None:
+        locations = tuple(reader.read(sources(job_id)))
+        staging.stage(job_id, "read", _LOCATIONS.dump_json(locations).decode())
+
+    def select(job_id: str) -> None:
+        candidates = select_fields(
+            sources(job_id), doc_type, located(job_id), models, "documents.extract"
+        )
+        staging.stage(job_id, "select", candidates.model_dump_json())
+
+    def check(job_id: str) -> None:
+        candidates = Candidates.model_validate_json(staging.staged(job_id, "select"))
+        draft = form_draft(sources(job_id), doc_type, located(job_id), candidates)
+        staging.stage(job_id, "check", draft.model_dump_json())
+
+    return retrying_job(
+        [
+            ("read", read),
+            ("select", select),
+            ("check", check),
+            *_save_steps(doc_type, store, staging, "check"),
+        ],
+        saver,
     )
-    graph.add_edge(START, "prepare_and_save")
-    graph.add_edge("prepare_and_save", END)
-    return graph.compile(checkpointer=saver)
+
+
+def call_notes_job(
+    records: Callable[[str], CallRecord],
+    plan: CallPlan[F],
+    models: ModelRouter,
+    store: ReviewStore[Any],
+    staging: Staging,
+    saver: BaseCheckpointSaver,
+) -> Job:
+    """Turn a finished call into notes and save them for review.
+
+    `records` loads the job's call record from the product's storage.
+    """
+
+    def notes(job_id: str) -> None:
+        draft = call_notes(records(job_id), plan, models)
+        staging.stage(job_id, "notes", draft.model_dump_json())
+
+    return retrying_job(
+        [("notes", notes), *_save_steps(plan.goals, store, staging, "notes")], saver
+    )
+
+
+def reindex_job(
+    knowledge: Knowledge,
+    sources: Sequence[IndexSource],
+    reader: Reader,
+    saver: BaseCheckpointSaver,
+) -> Job:
+    """Add each approved source to the index under its model and revision."""
+
+    def add(entry: IndexSource) -> Step:
+        def run(job_id: str) -> None:
+            knowledge.add_source(entry.source, entry.approval, entry.scope, reader)
+
+        return run
+
+    return retrying_job(
+        [(f"source_{number}", add(entry)) for number, entry in enumerate(sources, 1)],
+        saver,
+    )
 
 
 def finalize_job(
-    store: PostgresReviewStore, finalizer: Finalizer, saver: PostgresSaver
-):
-    def finalize(decision_id: str) -> None:
-        store.finalize(decision_id, finalizer)
+    store: ReviewStore[Tx], finalizer: Finalizer[F, Tx], saver: BaseCheckpointSaver
+) -> Job:
+    def finalize(job_id: str) -> None:
+        store.finalize(DecisionId(job_id), finalizer)
 
     return retrying_job([("finalize", finalize)], saver)
 
 
-def run_job(graph, job_id: str):
-    config = {"configurable": {"thread_id": job_id}}
+def run_job(graph: Job, job_id: str) -> JobState:
+    """Start the job, carry on from its last step, or return its result."""
+    config: RunnableConfig = {"configurable": {"thread_id": job_id}}
     current = graph.get_state(config)
     if current.next:
-        return graph.invoke(None, config=config, durability="sync")
-    if current.values:
-        return current.values
-    return graph.invoke({"job_id": job_id}, config=config, durability="sync")
+        result = graph.invoke(None, config=config, durability="sync")
+    elif current.values:
+        result = current.values
+    else:
+        result = graph.invoke({"job_id": job_id}, config=config, durability="sync")
+    return cast(JobState, result)
 
 
-def dispatch_pending(store: PostgresReviewStore, graph) -> int:
+def dispatch_pending(store: ReviewStore[Any], graph: Job) -> int:
+    """Run the finalize job for each pending decision this dispatcher holds."""
     dispatched = 0
-    with connect(store.dsn, autocommit=True) as lock:
-        for decision_id in store.pending_decisions():
-            key = int.from_bytes(
-                blake2b(decision_id.encode(), digest_size=8).digest(),
-                "big",
-                signed=True,
-            )
-            acquired = lock.execute(
-                "SELECT pg_try_advisory_lock(%s)", (key,)
-            ).fetchone()
-            if acquired is None or not acquired[0]:
+    for decision_id in store.pending_decisions():
+        with store.claim(decision_id) as held:
+            if not held:
                 continue
-            try:
-                run_job(graph, decision_id)
-                store.mark_dispatched(decision_id)
-                dispatched += 1
-            finally:
-                lock.execute("SELECT pg_advisory_unlock(%s)", (key,))
+            run_job(graph, decision_id)
+            store.mark_dispatched(decision_id)
+            dispatched += 1
     return dispatched

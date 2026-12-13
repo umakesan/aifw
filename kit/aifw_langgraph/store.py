@@ -1,40 +1,107 @@
-"""Reference product-owned review store with transactional finalization."""
+"""The product's review list, its step staging and a Postgres reference store."""
 
-from collections.abc import Callable
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
-from hashlib import sha256
-from typing import Literal, Protocol
+from hashlib import blake2b, sha256
+from typing import Any, Literal, NewType, Protocol, TypeVar
 
 from psycopg import Connection, connect
+from psycopg.rows import TupleRow
 from psycopg.types.json import Jsonb
+from pydantic import BaseModel, TypeAdapter
 
-from aifw.documents import Draft
+from aifw.documents import DocumentType, Draft
 
+F = TypeVar("F", bound=BaseModel)
+Tx_co = TypeVar("Tx_co", covariant=True)
+Tx_contra = TypeVar("Tx_contra", contravariant=True)
+
+ReviewId = NewType("ReviewId", str)
+DraftRevision = NewType("DraftRevision", str)
+DecisionId = NewType("DecisionId", str)
+SaveOnceKey = NewType("SaveOnceKey", str)
 Decision = Literal["approve", "reject"]
+PostgresTx = Connection[TupleRow]
+
+_DECISION: TypeAdapter[Decision] = TypeAdapter(Decision)
 
 
 @dataclass(frozen=True)
 class ReviewItem:
-    review_id: str
-    revision: str
+    review_id: ReviewId
+    revision: DraftRevision
     job_id: str
-    status: str
 
 
-class ReviewStore(Protocol):
-    def save_draft(self, job_id: str, draft: Draft) -> str: ...
+class Finalizer(Protocol[F, Tx_contra]):
+    """The product's last step for one document type, e.g. a ledger write.
+
+    It runs once per decision, inside the store's transaction `tx`, which also
+    holds the save-once key.
+    """
+
+    @property
+    def document_type(self) -> DocumentType[F]: ...
+
+    def finalize(
+        self, tx: Tx_contra, draft: Draft[F], decision: Decision, key: SaveOnceKey
+    ) -> None: ...
+
+
+class ReviewStore(Protocol[Tx_co]):
+    """The product's review list and decision outbox.
+
+    `Tx_co` is the transaction handle the store gives its finalizers.
+    """
+
+    def save_draft(self, job_id: str, draft: Draft[Any]) -> DraftRevision: ...
 
     def open_reviews(self) -> list[ReviewItem]: ...
 
     def record_decision(
-        self, review_id: str, revision: str, decision: Decision, by: str
-    ) -> str: ...
+        self, review_id: ReviewId, revision: DraftRevision, decision: Decision, by: str
+    ) -> DecisionId:
+        """Save the decision and its outbox row in one transaction."""
+
+    def pending_decisions(self) -> list[DecisionId]: ...
+
+    def claim(self, decision_id: DecisionId) -> AbstractContextManager[bool]:
+        """Hold a pending decision for one dispatcher; yield False if not held."""
+
+    def finalize(self, decision_id: DecisionId, finalizer: Finalizer[F, Tx_co]) -> bool:
+        """Run the finalizer once per decision; False when it already ran."""
+
+    def mark_dispatched(self, decision_id: DecisionId) -> None: ...
 
 
-Finalizer = Callable[[Connection, dict, str], None]
+class Staging(Protocol):
+    """Product-owned storage for a job's intermediate step output.
+
+    Step output is customer content, so it stays here and never in a
+    checkpoint. `stage` replaces the output of a step that runs again.
+    """
+
+    def stage(self, job_id: str, step: str, payload: str) -> None: ...
+
+    def staged(self, job_id: str, step: str) -> str:
+        """Return the step's output, or raise LookupError."""
+
+    def drop_staged(self, job_id: str) -> None: ...
+
+
+def load_draft(document_type: DocumentType[F], payload: str) -> Draft[F]:
+    """Parse a stored draft as the given document type."""
+    schema: type[Draft[F]] = Draft[document_type.fields]  # type: ignore[name-defined]
+    draft = schema.model_validate_json(payload)
+    if draft.document_type != document_type.name:
+        raise ValueError("Draft belongs to a different document type")
+    return draft
 
 
 class PostgresReviewStore:
+    """Reference `ReviewStore[PostgresTx]` and `Staging` in the product database."""
+
     def __init__(self, dsn: str):
         self.dsn = dsn
 
@@ -69,10 +136,18 @@ class PostgresReviewStore:
                     save_once_key text PRIMARY KEY
                 )
                 """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS aifw_product_staging (
+                    job_id text NOT NULL,
+                    step text NOT NULL,
+                    payload text NOT NULL,
+                    PRIMARY KEY (job_id, step)
+                )
+                """)
 
-    def save_draft(self, job_id: str, draft: Draft) -> str:
+    def save_draft(self, job_id: str, draft: Draft[Any]) -> DraftRevision:
         review_id = sha256(job_id.encode()).hexdigest()
-        revision = sha256(draft.model_dump_json().encode()).hexdigest()
+        revision = DraftRevision(sha256(draft.model_dump_json().encode()).hexdigest())
         with connect(self.dsn) as db:
             db.execute(
                 """
@@ -97,19 +172,22 @@ class PostgresReviewStore:
     def open_reviews(self) -> list[ReviewItem]:
         with connect(self.dsn) as db:
             rows = db.execute("""
-                SELECT review_id, revision, job_id, review_status
+                SELECT review_id, revision, job_id
                 FROM aifw_product_drafts
                 WHERE review_status = 'needs_check'
                 ORDER BY job_id
                 """).fetchall()
-        return [ReviewItem(*row) for row in rows]
+        return [
+            ReviewItem(ReviewId(review_id), DraftRevision(revision), job_id)
+            for review_id, revision, job_id in rows
+        ]
 
     def record_decision(
-        self, review_id: str, revision: str, decision: Decision, by: str
-    ) -> str:
+        self, review_id: ReviewId, revision: DraftRevision, decision: Decision, by: str
+    ) -> DecisionId:
         if decision not in {"approve", "reject"} or not by.strip():
             raise ValueError("Approval or rejection and a reviewer are required")
-        key = sha256(f"{review_id}:{revision}".encode()).hexdigest()
+        key = DecisionId(sha256(f"{review_id}:{revision}".encode()).hexdigest())
         with connect(self.dsn) as db:
             draft = db.execute(
                 """
@@ -143,18 +221,34 @@ class PostgresReviewStore:
             )
         return key
 
-    def pending_decisions(self) -> list[str]:
+    def pending_decisions(self) -> list[DecisionId]:
         with connect(self.dsn) as db:
             rows = db.execute(
                 "SELECT decision_id FROM aifw_product_outbox WHERE NOT done ORDER BY decision_id"
             ).fetchall()
-        return [row[0] for row in rows]
+        return [DecisionId(row[0]) for row in rows]
 
-    def finalize(self, decision_id: str, finalizer: Finalizer) -> bool:
+    @contextmanager
+    def claim(self, decision_id: DecisionId) -> Iterator[bool]:
+        """Hold a session advisory lock; closing the connection releases it."""
+        lock = int.from_bytes(
+            blake2b(decision_id.encode(), digest_size=8).digest(), "big", signed=True
+        )
+        with connect(self.dsn, autocommit=True) as db:
+            held = db.execute("SELECT pg_try_advisory_lock(%s)", (lock,)).fetchone()
+            pending = db.execute(
+                "SELECT NOT done FROM aifw_product_outbox WHERE decision_id = %s",
+                (decision_id,),
+            ).fetchone()
+            yield bool(held and held[0] and pending and pending[0])
+
+    def finalize(
+        self, decision_id: DecisionId, finalizer: Finalizer[F, PostgresTx]
+    ) -> bool:
         with connect(self.dsn) as db:
             row = db.execute(
                 """
-                SELECT outbox.done, decision.outcome, draft.payload
+                SELECT outbox.done, decision.outcome, draft.payload::text
                 FROM aifw_product_outbox outbox
                 JOIN aifw_product_decisions decision USING (decision_id)
                 JOIN aifw_product_drafts draft USING (review_id)
@@ -164,23 +258,54 @@ class PostgresReviewStore:
             ).fetchone()
             if row is None:
                 raise LookupError("Unknown decision")
-            done, decision, payload = row
+            done, outcome, payload = row
             if done:
                 return False
+            key = SaveOnceKey(decision_id)
             inserted = db.execute(
                 """
                 INSERT INTO aifw_product_finalized (save_once_key) VALUES (%s)
                 ON CONFLICT DO NOTHING RETURNING save_once_key
                 """,
-                (decision_id,),
+                (key,),
             ).fetchone()
-            if inserted and decision == "approve":
-                finalizer(db, payload, decision_id)
-        return bool(inserted and decision == "approve")
+            if inserted is None:
+                return False
+            finalizer.finalize(
+                db,
+                load_draft(finalizer.document_type, payload),
+                _DECISION.validate_python(outcome),
+                key,
+            )
+        return True
 
-    def mark_dispatched(self, decision_id: str) -> None:
+    def mark_dispatched(self, decision_id: DecisionId) -> None:
         with connect(self.dsn) as db:
             db.execute(
                 "UPDATE aifw_product_outbox SET done = true WHERE decision_id = %s",
                 (decision_id,),
             )
+
+    def stage(self, job_id: str, step: str, payload: str) -> None:
+        with connect(self.dsn) as db:
+            db.execute(
+                """
+                INSERT INTO aifw_product_staging (job_id, step, payload) VALUES (%s, %s, %s)
+                ON CONFLICT (job_id, step) DO UPDATE SET payload = excluded.payload
+                """,
+                (job_id, step, payload),
+            )
+
+    def staged(self, job_id: str, step: str) -> str:
+        with connect(self.dsn) as db:
+            row = db.execute(
+                "SELECT payload FROM aifw_product_staging WHERE job_id = %s AND step = %s",
+                (job_id, step),
+            ).fetchone()
+        if row is None:
+            raise LookupError("No staged output for this job step")
+        return str(row[0])
+
+    def drop_staged(self, job_id: str) -> None:
+        with connect(self.dsn) as db:
+            db.execute("DELETE FROM aifw_product_staging WHERE job_id = %s", (job_id,))

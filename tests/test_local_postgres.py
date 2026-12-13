@@ -1,17 +1,22 @@
+import json
 import os
 import subprocess
 import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from aifw.core.contracts import PageQuote, Scope
-from aifw.documents import SourceRef, extract
+from aifw.documents import Draft, SourceRef, extract
 from aifw.knowledge import ApprovedSource, IndexModel, Knowledge, PostgresIndex
 from aifw.tools import tools_for
 from aifw.vision import ScopedAssets
+from aifw.voice import CallRecord, Turn
 from examples.banking_statement import (
     STATEMENT_LINES,
+    Statement,
     statement_models,
     statement_source,
     statement_type,
@@ -24,8 +29,22 @@ from examples.doctornet_guide import (
     FixtureGuideReader,
     guide_model,
 )
+from examples.vismaye_call import CALLER, note_models, plan
 
 DSN = os.environ.get("AIFW_TEST_PG_DSN")
+CRASHES = Path(__file__).with_name("review_crashes.py")
+GUIDE_SCOPE = Scope(product_id="doctornet", case_id="own")
+STATEMENT_CONTENT = (
+    *STATEMENT_LINES,
+    *(line.split()[-1] for line in STATEMENT_LINES),
+    "Groceries",
+    "Pharmacy",
+    "Salary",
+)
+
+
+def _index_url() -> str:
+    return "postgresql+psycopg://" + (DSN or "").removeprefix("postgresql://")
 
 
 class StatementReader:
@@ -36,26 +55,158 @@ class StatementReader:
         )
 
 
-def build_draft():
-    return extract(
-        statement_source(), statement_type(), StatementReader(), statement_models()
+class RecordingReader:
+    """Log each read to a file that a crashed worker and its restart share."""
+
+    def __init__(self, log: Path, inner=None):
+        self.log = log
+        self.inner = StatementReader() if inner is None else inner
+
+    def read(self, source: SourceRef):
+        with self.log.open("a", encoding="utf-8") as out:
+            out.write(source.reference + "\n")
+        return self.inner.read(source)
+
+
+def logged(log: Path) -> list[str]:
+    return log.read_text(encoding="utf-8").split() if log.exists() else []
+
+
+def statement_job(store, reader, saver, models=None):
+    from aifw_langgraph import document_job
+
+    return document_job(
+        lambda job_id: statement_source(),
+        statement_type(),
+        reader,
+        statement_models() if models is None else models,
+        store,
+        store,
+        saver,
     )
+
+
+class SyntheticLedger:
+    """The made-up product's ledger write for an approved statement."""
+
+    document_type = statement_type()
+
+    def finalize(self, tx, draft: Draft[Statement], decision, key) -> None:
+        tx.execute("""
+            CREATE TABLE IF NOT EXISTS aifw_synthetic_ledger (
+                save_once_key text PRIMARY KEY, closing_amount integer NOT NULL
+            )
+            """)
+        if decision == "approve" and draft.data is not None:
+            tx.execute(
+                "INSERT INTO aifw_synthetic_ledger VALUES (%s, %s)",
+                (key, draft.data.closing),
+            )
+
+
+def guide_knowledge(collection: str) -> Knowledge:
+    model = IndexModel("synthetic-e5", "fixture-v1")
+    index = PostgresIndex(
+        _index_url(), collection, FixtureGuideEmbeddings(), model, embedding_length=3
+    )
+    return Knowledge(index, model, guide_model(ENGLISH))
+
+
+def guide_sources():
+    from aifw_langgraph import IndexSource
+
+    approval = ApprovedSource(approved_by="fixture-owner", shared=True)
+    return [
+        IndexSource(
+            SourceRef(source_id, "text/plain", "knowledge", quote.encode()),
+            approval,
+            GUIDE_SCOPE,
+        )
+        for source_id, quote in (
+            ("volunteer-guide-en", ENGLISH),
+            ("volunteer-guide-ta", TAMIL),
+        )
+    ]
+
+
+def call_records(log: Path):
+    """Load the job's finished call from product storage, logging each load."""
+
+    def load(job_id: str) -> CallRecord:
+        with log.open("a", encoding="utf-8") as out:
+            out.write(job_id + "\n")
+        return CallRecord(
+            session_id="synthetic-session",
+            mode="step",
+            ended="caller_hung_up",
+            turns=(Turn(speaker="caller", start_ms=400, end_ms=900, text=CALLER),),
+        )
+
+    return load
+
+
+def _bytes(value) -> bytes:
+    if isinstance(value, bytes | memoryview):
+        return bytes(value)
+    if isinstance(value, str):
+        return value.encode()
+    return json.dumps(value, ensure_ascii=False, default=str).encode()
 
 
 @unittest.skipUnless(
     DSN, "Set AIFW_TEST_PG_DSN to the isolated synthetic Postgres database"
 )
 class LocalPostgresTest(unittest.TestCase):
+    def crash(self, code: int, *args: str) -> None:
+        child = subprocess.run(
+            [sys.executable, str(CRASHES), *args],
+            check=False,
+            capture_output=True,
+            timeout=60,
+        )
+        self.assertEqual(child.returncode, code, child.stderr.decode())
+
+    def review_store(self):
+        from aifw_langgraph import PostgresReviewStore
+
+        store = PostgresReviewStore(DSN)
+        store.setup()
+        return store
+
+    def assertNoContentInCheckpoints(self, threads, content):
+        """Scan the raw LangGraph tables, which also hold each thread id."""
+        from psycopg import connect
+
+        rows: list[tuple[str, bytes]] = []
+        with connect(DSN) as db:
+            for table in ("checkpoints", "checkpoint_blobs", "checkpoint_writes"):
+                rows += [
+                    (table, b"\0".join(map(_bytes, row)))
+                    for row in db.execute(
+                        f"SELECT * FROM {table} WHERE thread_id = ANY(%s)",
+                        (list(threads),),
+                    )
+                ]
+        for thread in threads:
+            self.assertTrue(any(thread.encode() in row for _, row in rows), thread)
+        hits = {
+            (table, text)
+            for table, row in rows
+            for text in content
+            if text.encode() in row
+        }
+        self.assertEqual(hits, set())
+
     def test_guide_retrieval_filters_product_case_and_revision(self):
         model = IndexModel("synthetic-e5", "fixture-v1")
         index = PostgresIndex(
-            "postgresql+psycopg://" + DSN.removeprefix("postgresql://"),
+            _index_url(),
             "guide-" + uuid4().hex,
             FixtureGuideEmbeddings(),
             model,
             embedding_length=3,
         )
-        scope = Scope(product_id="doctornet", case_id="own")
+        scope = GUIDE_SCOPE
         private = Scope(product_id="doctornet", case_id="another")
         knowledge = Knowledge(index, model, guide_model(ENGLISH))
         for source_id, quote, case, shared in (
@@ -99,39 +250,30 @@ class LocalPostgresTest(unittest.TestCase):
 
     def test_review_survives_process_loss_and_approves_once(self):
         from aifw_langgraph import (
-            PostgresReviewStore,
             checkpointer,
             dispatch_pending,
-            document_job,
             finalize_job,
             run_job,
         )
         from psycopg import connect
 
         job_id = "synthetic-job-" + uuid4().hex
-        store = PostgresReviewStore(DSN)
-        store.setup()
-        child = subprocess.run(
-            [sys.executable, "tests/review_crashes.py", "draft", job_id],
-            check=False,
-            capture_output=True,
-            timeout=15,
-        )
-        self.assertEqual(child.returncode, 71, child.stderr.decode())
-        with checkpointer(DSN) as saver:
-            saver.setup()
-            state = run_job(
-                document_job(lambda key: build_draft(), store, saver), job_id
-            )
+        store = self.review_store()
+        with TemporaryDirectory() as folder:
+            log = Path(folder) / "reads"
+            self.crash(71, "draft", job_id, str(log))
+            with checkpointer(DSN) as saver:
+                saver.setup()
+                state = run_job(
+                    statement_job(store, RecordingReader(log), saver), job_id
+                )
+            self.assertEqual(logged(log), ["synthetic-banking-statement"])
         review = next(
             review for review in store.open_reviews() if review.job_id == job_id
         )
         self.assertEqual(state["draft_revision"], review.revision)
-        with checkpointer(DSN) as saver:
-            saved = list(saver.list({"configurable": {"thread_id": job_id}}))
-        self.assertTrue(saved)
-        for item in saved:
-            self.assertNotIn("Closing 1050.00", repr(item.checkpoint))
+        with self.assertRaises(LookupError):
+            store.staged(job_id, "check")
 
         with ThreadPoolExecutor(max_workers=2) as team:
             decisions = list(
@@ -144,26 +286,113 @@ class LocalPostgresTest(unittest.TestCase):
             )
         self.assertEqual(decisions[0], decisions[1])
         self.assertIn(decisions[0], store.pending_decisions())
-        child = subprocess.run(
-            [sys.executable, "tests/review_crashes.py", "finalize", decisions[0]],
-            check=False,
-            capture_output=True,
-            timeout=15,
-        )
-        self.assertEqual(child.returncode, 72, child.stderr.decode())
+        self.crash(72, "finalize", decisions[0])
         self.assertIn(decisions[0], store.pending_decisions())
 
         with checkpointer(DSN) as saver:
-            graph = finalize_job(store, append_to_ledger, saver)
-            dispatch_pending(store, graph)
+            graph = finalize_job(store, SyntheticLedger(), saver)
+            with ThreadPoolExecutor(max_workers=2) as team:
+                list(team.map(lambda _: dispatch_pending(store, graph), range(2)))
             self.assertEqual(run_job(graph, decisions[0])["job_id"], decisions[0])
         with connect(DSN) as db:
-            count = db.execute(
-                "SELECT count(*) FROM aifw_synthetic_ledger WHERE save_once_key = %s",
+            ledger = db.execute(
+                "SELECT closing_amount FROM aifw_synthetic_ledger WHERE save_once_key = %s",
                 (decisions[0],),
-            ).fetchone()[0]
-        self.assertEqual(count, 1)
+            ).fetchall()
+        self.assertEqual(ledger, [(105000,)])
         self.assertNotIn(decisions[0], store.pending_decisions())
+        self.assertNoContentInCheckpoints((job_id, decisions[0]), STATEMENT_CONTENT)
+
+    def test_document_job_restart_after_read_does_not_read_again(self):
+        from aifw_langgraph import checkpointer, run_job
+
+        job_id = "synthetic-job-" + uuid4().hex
+        store = self.review_store()
+        with TemporaryDirectory() as folder:
+            log = Path(folder) / "reads"
+            self.crash(73, "read", job_id, str(log))
+            self.assertEqual(logged(log), ["synthetic-banking-statement"])
+            with checkpointer(DSN) as saver:
+                saver.setup()
+                state = run_job(
+                    statement_job(store, RecordingReader(log), saver), job_id
+                )
+            self.assertEqual(logged(log), ["synthetic-banking-statement"])
+        review = next(
+            review for review in store.open_reviews() if review.job_id == job_id
+        )
+        self.assertEqual(state["draft_revision"], review.revision)
+        self.assertNoContentInCheckpoints((job_id,), STATEMENT_CONTENT)
+
+    def test_reindex_job_restart_adds_each_source_once(self):
+        from aifw_langgraph import checkpointer, reindex_job, run_job
+        from psycopg import connect
+
+        def passages() -> int:
+            with connect(DSN) as db:
+                return db.execute(
+                    """
+                    SELECT count(*) FROM langchain_pg_embedding passage
+                    JOIN langchain_pg_collection collection
+                      ON passage.collection_id = collection.uuid
+                    WHERE collection.name = %s
+                    """,
+                    (collection,),
+                ).fetchone()[0]
+
+        collection = "guide-" + uuid4().hex
+        job_id = "synthetic-reindex-" + uuid4().hex
+        knowledge = guide_knowledge(collection)
+        sources = guide_sources()
+        with TemporaryDirectory() as folder:
+            log = Path(folder) / "reads"
+            self.crash(74, "reindex", job_id, collection, str(log))
+            self.assertEqual(logged(log), ["volunteer-guide-en"])
+            reader = RecordingReader(log, FixtureGuideReader())
+            with checkpointer(DSN) as saver:
+                saver.setup()
+                run_job(reindex_job(knowledge, sources, reader, saver), job_id)
+                self.assertEqual(
+                    logged(log), ["volunteer-guide-en", "volunteer-guide-ta"]
+                )
+                self.assertEqual(passages(), 2)
+                again = job_id + "-again"
+                run_job(reindex_job(knowledge, sources, reader, saver), again)
+        self.assertEqual(passages(), 2)
+        answer = knowledge.ask(GUIDE_SCOPE, "How do I add a case update?")
+        self.assertEqual(answer.text, ENGLISH)
+        self.assertNoContentInCheckpoints((job_id, again), (ENGLISH, TAMIL))
+
+    def test_call_notes_job_restart_saves_the_notes_once(self):
+        from aifw_langgraph import call_notes_job, checkpointer, run_job
+        from psycopg import connect
+
+        job_id = "synthetic-call-" + uuid4().hex
+        store = self.review_store()
+        with TemporaryDirectory() as folder:
+            log = Path(folder) / "loads"
+            self.crash(71, "notes", job_id, str(log))
+            with checkpointer(DSN) as saver:
+                saver.setup()
+                state = run_job(
+                    call_notes_job(
+                        call_records(log), plan(), note_models(), store, store, saver
+                    ),
+                    job_id,
+                )
+            self.assertEqual(logged(log), [job_id])
+        with connect(DSN) as db:
+            saved = db.execute(
+                """
+                SELECT revision, payload->'fields'->'teacher'->>'value'
+                FROM aifw_product_drafts WHERE job_id = %s
+                """,
+                (job_id,),
+            ).fetchall()
+        self.assertEqual(saved, [(state["draft_revision"], "ಕಿರಣ")])
+        with self.assertRaises(LookupError):
+            store.staged(job_id, "notes")
+        self.assertNoContentInCheckpoints((job_id,), (CALLER, "ಕಿರಣ"))
 
     def test_statement_carries_quotes_and_review_setting(self):
         for rule, expected in (
@@ -181,15 +410,3 @@ class LocalPostgresTest(unittest.TestCase):
             self.assertEqual(
                 result.fields["closing"].proofs[0].quote, "Closing 1050.00"
             )
-
-
-def append_to_ledger(db, payload: dict, key: str) -> None:
-    db.execute("""
-        CREATE TABLE IF NOT EXISTS aifw_synthetic_ledger (
-            save_once_key text PRIMARY KEY, closing_amount integer NOT NULL
-        )
-        """)
-    db.execute(
-        "INSERT INTO aifw_synthetic_ledger VALUES (%s, %s)",
-        (key, payload["fields"]["closing"]["value"]),
-    )
