@@ -1,8 +1,8 @@
 """Record content-free usage and reserve a capped call before dispatch."""
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal, Protocol
 from uuid import uuid4
@@ -47,7 +47,32 @@ class Price:
         return (numerator + 999) // 1000
 
 
+ChargeBasis = Literal["cost", "bound", "none"]
+
+
+def reconcile(usage: Usage, reserved_paise: int) -> tuple[int, ChargeBasis]:
+    """What a finished call adds to the month's spend, and on what basis.
+
+    A known cost is booked. A successful call with no cost books its
+    reservation, the bounded upper charge. Any other call books nothing.
+    """
+    if usage.cost_paise is not None:
+        return usage.cost_paise, "cost"
+    if usage.outcome == "ok" and reserved_paise > 0:
+        return reserved_paise, "bound"
+    return 0, "none"
+
+
 class UsageSink(Protocol):
+    """Product-owned storage for content-free usage rows and the monthly cap.
+
+    `reserve` admits a call only while the month's spend, its open
+    reservations and `upper_paise` stay within `limit_paise`. `finish` must
+    release the call's reservation on every outcome, and in the same
+    transaction book the charge that `reconcile` gives. A second `finish`
+    for the same key changes nothing.
+    """
+
     def reserve(
         self,
         key: str,
@@ -66,9 +91,12 @@ class LimitReached(PermissionError):
 
 @dataclass(frozen=True)
 class UsageMeter:
+    """Meter calls to priced services. `prices` are keyed by service."""
+
     product: str
     sink: UsageSink
     limit_paise: int | None = None
+    prices: Mapping[str, Price] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not self.product or (self.limit_paise is not None and self.limit_paise < 0):
@@ -76,8 +104,9 @@ class UsageMeter:
 
     @contextmanager
     def measure(
-        self, part: str, service: str, price: Price | None
+        self, part: str, service: str
     ) -> Iterator[UsageMetadataCallbackHandler]:
+        price = self.prices.get(service)
         now = datetime.now(UTC)
         month = now.strftime("%Y-%m")
         key = uuid4().hex

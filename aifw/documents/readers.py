@@ -1,6 +1,7 @@
 """Adapters for local Docling and the Datalab Convert reading service."""
 
 from collections.abc import Iterator
+from contextlib import nullcontext
 from html.parser import HTMLParser
 from io import BytesIO
 from pathlib import Path
@@ -12,6 +13,7 @@ import httpx
 from pydantic import SecretStr, ValidationError
 
 from aifw.core.contracts import Box, ImageRegion, PageQuote, Proof
+from aifw.core.usage import UsageMeter
 from aifw.documents.extraction import SourceRef
 from aifw.policy import GuardedTransport, Policy
 
@@ -207,6 +209,7 @@ class DatalabReader:
         transport: httpx.BaseTransport | None = None,
         timeout_seconds: float = 30,
         poll_seconds: float = 0.5,
+        meter: UsageMeter | None = None,
     ):
         if timeout_seconds <= 0 or poll_seconds < 0:
             raise ValueError("Datalab deadline must be positive")
@@ -216,6 +219,7 @@ class DatalabReader:
         self.transport = transport
         self.timeout_seconds = timeout_seconds
         self.poll_seconds = poll_seconds
+        self.meter = meter
 
     def read(self, source: SourceRef) -> tuple[Proof, ...]:
         route = self.policy.routes[self.service]
@@ -231,16 +235,24 @@ class DatalabReader:
         file_name = (
             "input.pdf" if source.media_type == "application/pdf" else "input.png"
         )
+        metered = (
+            nullcontext()
+            if self.meter is None
+            else self.meter.measure("documents.read", self.service)
+        )
         try:
-            with httpx.Client(
-                transport=GuardedTransport(
-                    self.policy, self.service, source.data_class, self.transport
-                ),
-                trust_env=False,
-                follow_redirects=False,
-                timeout=self.timeout_seconds,
-                headers=headers,
-            ) as client:
+            with (
+                metered,
+                httpx.Client(
+                    transport=GuardedTransport(
+                        self.policy, self.service, source.data_class, self.transport
+                    ),
+                    trust_env=False,
+                    follow_redirects=False,
+                    timeout=self.timeout_seconds,
+                    headers=headers,
+                ) as client,
+            ):
                 response = client.post(
                     route.endpoint.rstrip("/") + "/convert",
                     files={"file": (file_name, source.payload, source.media_type)},
@@ -271,7 +283,7 @@ class DatalabReader:
                         sleep(min(self.poll_seconds, max(0, deadline - monotonic())))
                     else:
                         raise ReaderError("Datalab reading deadline exceeded")
-                return datalab_locations(source, result)
+            return datalab_locations(source, result)
         except (httpx.HTTPError, TypeError, AttributeError, ValueError) as error:
             if isinstance(error, ReaderError):
                 raise

@@ -130,7 +130,7 @@ def load_installation(
 
     policy = Policy(settings.routes, settings.rules)
     meter = (
-        UsageMeter(settings.product, sink, settings.month_limit_paise)
+        UsageMeter(settings.product, sink, settings.month_limit_paise, settings.prices)
         if sink is not None
         else None
     )
@@ -142,7 +142,6 @@ def load_installation(
             api_key=secret(f"Model {name!r}", entry.key_name, replayed=name in replay),
             account_id=entry.account_id,
             timeout_seconds=entry.timeout_seconds,
-            price=settings.prices.get(entry.service),
         )
         for name, entry in settings.models.items()
     }

@@ -1,11 +1,18 @@
-"""Product-owned PostgreSQL usage accounting."""
+"""Product-owned PostgreSQL usage rows and monthly cap. Install `aifw[usage]`."""
 
 from psycopg import connect
 
-from aifw.core.usage import Usage
+from aifw.core.usage import Usage, reconcile
 
 
 class PostgresUsageSink:
+    """A `UsageSink` that keeps content-free usage rows in the product's database.
+
+    Each call row records its reservation and, once finished, `charge_basis`:
+    `cost` when the known cost was booked, `bound` when a successful call with
+    no reported cost booked its reservation, and `none` when nothing was booked.
+    """
+
     def __init__(self, dsn: str) -> None:
         self.dsn = dsn
 
@@ -27,6 +34,9 @@ class PostgresUsageSink:
                     cost_paise bigint, outcome text
                 )
                 """)
+            db.execute(
+                "ALTER TABLE aifw_usage_calls ADD COLUMN IF NOT EXISTS charge_basis text"
+            )
 
     def reserve(
         self,
@@ -72,8 +82,9 @@ class PostgresUsageSink:
             if usage.outcome == "limit_reached":
                 db.execute(
                     """
-                    INSERT INTO aifw_usage_calls (key, product, month, part, service, at, outcome)
-                    VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING
+                    INSERT INTO aifw_usage_calls
+                        (key, product, month, part, service, at, outcome, charge_basis)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING
                     """,
                     (
                         key,
@@ -83,6 +94,7 @@ class PostgresUsageSink:
                         usage.service,
                         usage.at,
                         usage.outcome,
+                        "none",
                     ),
                 )
                 return
@@ -92,11 +104,21 @@ class PostgresUsageSink:
             )
             row = db.execute(
                 """
+                SELECT reservation FROM aifw_usage_calls
+                WHERE key = %s AND product = %s AND month = %s AND outcome IS NULL
+                """,
+                (key, usage.product, month),
+            ).fetchone()
+            if row is None:
+                return
+            reservation = row[0]
+            charged, basis = reconcile(usage, reservation)
+            db.execute(
+                """
                 UPDATE aifw_usage_calls
                 SET at = %s, part = %s, service = %s, input_tokens = %s,
-                    output_tokens = %s, cost_paise = %s, outcome = %s
-                WHERE key = %s AND product = %s AND month = %s AND outcome IS NULL
-                RETURNING reservation
+                    output_tokens = %s, cost_paise = %s, outcome = %s, charge_basis = %s
+                WHERE key = %s
                 """,
                 (
                     usage.at,
@@ -106,17 +128,15 @@ class PostgresUsageSink:
                     usage.output_tokens,
                     usage.cost_paise,
                     usage.outcome,
+                    basis,
                     key,
-                    usage.product,
-                    month,
                 ),
-            ).fetchone()
-            if row is not None and usage.cost_paise is not None:
-                db.execute(
-                    """
-                    UPDATE aifw_usage_month
-                    SET reserved_paise = reserved_paise - %s, spend_paise = spend_paise + %s
-                    WHERE product = %s AND month = %s
-                    """,
-                    (row[0], usage.cost_paise, usage.product, month),
-                )
+            )
+            db.execute(
+                """
+                UPDATE aifw_usage_month
+                SET reserved_paise = reserved_paise - %s, spend_paise = spend_paise + %s
+                WHERE product = %s AND month = %s
+                """,
+                (reservation, charged, usage.product, month),
+            )

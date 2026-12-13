@@ -6,6 +6,7 @@ from pathlib import Path
 import httpx
 from pydantic import BaseModel
 
+from aifw.core.settings import Installation
 from aifw.documents import DocumentType, SourceRef
 from aifw.documents.extraction import Candidates
 from aifw.documents.readers import DatalabReader
@@ -72,7 +73,12 @@ def invoice_photo(language: str, *, obscured: bool = False) -> SourceRef:
     )
 
 
-def invoice_reader(language: str = "en", *, obscured: bool = False):
+def invoice_reader(
+    language: str = "en",
+    *,
+    obscured: bool = False,
+    installation: Installation | None = None,
+):
     labels = ("விலைப்பட்டியல்", "மொத்தம்") if language == "ta" else ("Invoice", "Total")
     blocks = [
         {"html": f"<p>{labels[0]} RS001</p>", "bbox": [40, 50, 490, 90]},
@@ -82,7 +88,8 @@ def invoice_reader(language: str = "en", *, obscured: bool = False):
         },
     ]
     sent: list[str] = []
-    policy = replay_installation().policy
+    installation = installation or replay_installation()
+    policy = installation.policy
     endpoint = policy.routes["datalab"].endpoint
 
     def mock(request: httpx.Request) -> httpx.Response:
@@ -100,7 +107,10 @@ def invoice_reader(language: str = "en", *, obscured: bool = False):
         )
 
     return DatalabReader(
-        policy, transport=httpx.MockTransport(mock), poll_seconds=0
+        policy,
+        transport=httpx.MockTransport(mock),
+        poll_seconds=0,
+        meter=installation.meter,
     ), sent
 
 

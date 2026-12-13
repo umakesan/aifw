@@ -2,6 +2,8 @@
 
 General AI chat models use LangChain. The live speech-to-speech route uses Pipecat's OpenAI Realtime connector because the LangChain integration lacks that interface. Model configuration and data policy still apply.
 
+Datalab, Sarvam and GPT Live calls record content-free usage through the installation's meter and count against its monthly limit.
+
 | Connector | Existing tool | Why it is direct | Data boundary and proof |
 |---|---|---|---|
 | Docling | Docling document conversion | Local text and location reader | Local assets, page and area proof |

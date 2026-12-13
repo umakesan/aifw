@@ -1,5 +1,6 @@
 """A product-owned Pipecat call and its source-located notes."""
 
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from typing import Generic, Literal, TypeVar
 
@@ -97,10 +98,23 @@ class VoiceSession(Generic[F]):
             self.make_authorizer(model.service, "call_text")
 
     async def run(self) -> CallRecord:
+        """Check every route and meter each paid voice service before connecting."""
         self.check_routes()
-        from aifw.voice.pipecat_pipeline import run_call
+        services = (
+            {"voice.live": self.settings.live_service}
+            if self.settings.mode == "live"
+            else {
+                "voice.stt": self.settings.stt_service,
+                "voice.tts": self.settings.tts_service,
+            }
+        )
+        with ExitStack() as metered:
+            if self.models.meter is not None:
+                for part, service in services.items():
+                    metered.enter_context(self.models.meter.measure(part, service))
+            from aifw.voice.pipecat_pipeline import run_call
 
-        return await run_call(self)
+            return await run_call(self)
 
 
 def call_notes(record: CallRecord, plan: CallPlan[F], models: ModelRouter) -> Draft[F]:

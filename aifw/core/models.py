@@ -14,7 +14,7 @@ from langchain_core.runnables.config import merge_configs
 from langsmith import tracing_context
 from pydantic import BaseModel, SecretStr
 
-from aifw.core.usage import Price, UsageMeter
+from aifw.core.usage import UsageMeter
 from aifw.policy import (
     Denied,
     GuardedAsyncTransport,
@@ -32,7 +32,6 @@ class ModelRoute:
     api_key: SecretStr | None = field(default=None, repr=False)
     account_id: str | None = None
     timeout_seconds: float = 30
-    price: Price | None = None
 
 
 @dataclass(frozen=True)
@@ -232,8 +231,7 @@ class ModelRouter:
     def _measure(self, name: str, purpose: str):
         if self.meter is None:
             return nullcontext()
-        route = self.models[name]
-        return self.meter.measure(purpose, route.service, route.price)
+        return self.meter.measure(purpose, self.models[name].service)
 
     def _routed(self, purpose: str, choice: Callable[[str], Runnable]) -> Runnable:
         """Try each model in order, `attempts` times, while sends fail in transit."""
