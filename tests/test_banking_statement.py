@@ -40,7 +40,36 @@ class Amounts(BaseModel):
     amounts: list[int]
 
 
+class DefaultedRow(BaseModel):
+    description: str
+    amount: int = 0
+
+
+class DefaultedRows(BaseModel):
+    rows: list[DefaultedRow]
+
+
 class BankingStatementTest(unittest.TestCase):
+    def test_row_default_requires_its_own_proof(self):
+        kind = DocumentType("rows", DefaultedRows, "Read all rows.")
+        draft = extract(
+            statement_source(),
+            kind,
+            StatementLines(),
+            statement_models(
+                {"rows": [{"location": 4, "cells": {"description": cell("Groceries")}}]}
+            ),
+        )
+        self.assertEqual(draft.fields["rows"].status, "cannot_read")
+        self.assertEqual(draft.mark.status, "needs_check")
+
+    def test_one_citation_cannot_supply_two_rows(self):
+        answer = statement_answer()
+        answer["transactions"].append(answer["transactions"][0])
+        rows = extractor(answer=answer).draft(STATEMENT).fields["transactions"]
+        self.assertEqual(rows.status, "cannot_read")
+        self.assertEqual(rows.reason, "proof_failed: item 3")
+
     def test_legacy_value_is_the_words_on_the_page(self):
         """UAT-5.1: each Banking field matches its page, exact quote and amount."""
         legacy = extractor().extract(STATEMENT)

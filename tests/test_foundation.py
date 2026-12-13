@@ -2,7 +2,7 @@ import asyncio
 import unittest
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import httpx
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
@@ -98,6 +98,7 @@ class FoundationTest(unittest.TestCase):
                 "not_on_page": found("20,000", "Total 20,000"),
                 "wrong_page": found("10,000", "Total 10,000", page=2),
                 "part_of_number": found("10", "Total 10,000"),
+                "clipped_quote": found("10", "Total 10"),
                 "sign_dropped": found("10", "Refund -10"),
                 "unreadable": Field[str](status="cannot_read", reason="missing_value"),
             },
@@ -106,11 +107,12 @@ class FoundationTest(unittest.TestCase):
         self.assertEqual(
             report,
             ProofReport(
-                checked=5,
+                checked=6,
                 failed={
                     "not_on_page": "proof_failed",
                     "wrong_page": "proof_failed",
                     "part_of_number": "value_not_in_quote",
+                    "clipped_quote": "value_not_in_quote",
                     "sign_dropped": "value_not_in_quote",
                 },
             ),
@@ -199,6 +201,29 @@ class FoundationTest(unittest.TestCase):
             router.structured("test", "invoice", FixtureAnswer).invoke(
                 "fixture documents"
             )
+
+    def test_rate_limit_waits_before_retry_and_keeps_the_stream(self):
+        policy = replay_router({}).policy
+        route = ModelRoute(
+            "cloudflare", "replay", "@cf/synthetic", SecretStr("fixture"), "synthetic"
+        )
+        router = ModelRouter(policy, {"a": route}, {"test": Selection("a", attempts=2)})
+        requests = []
+
+        def respond(request):
+            requests.append(request)
+            if len(requests) == 1:
+                return httpx.Response(429, headers={"Retry-After": "2"})
+            return httpx.Response(200, text='data: {"response":"ok"}\n\ndata: [DONE]\n')
+
+        with (
+            patch("httpx.HTTPTransport", return_value=httpx.MockTransport(respond)),
+            patch("time.sleep") as sleep,
+        ):
+            chunks = streamed(router.chat_model("test", "invoice"), "stream")
+        self.assertEqual("".join(chunk.content for chunk in chunks), "ok")
+        self.assertEqual(len(requests), 2)
+        sleep.assert_called_once_with(2)
 
     def test_fixture_uses_structured_output_parser(self):
         router = replay_router(

@@ -239,13 +239,23 @@ def _typed(
         values = []
         for index, raw in enumerate(field.raw):
             try:
-                values.append(
-                    adapter.validate_python(_normalized(name, raw, normalizers))
-                )
+                value = adapter.validate_python(_normalized(name, raw, normalizers))
             except (TypeError, ValueError, ArithmeticError):
                 return Field(
                     status="cannot_read", reason=at_item("invalid_value", index)
                 )
+            if (
+                isinstance(raw, dict)
+                and isinstance(value, BaseModel)
+                and any(
+                    key not in raw and getattr(value, key) is not None
+                    for key in type(value).model_fields
+                )
+            ):
+                return Field(
+                    status="cannot_read", reason=at_item("missing_value", index)
+                )
+            values.append(value)
         return field.model_copy(update={"value": values})
     try:
         value = TypeAdapter(schema.rebuild_annotation()).validate_python(

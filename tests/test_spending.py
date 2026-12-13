@@ -77,6 +77,48 @@ class TimesOut(RecordedChat):
 
 
 class MeterTest(unittest.TestCase):
+    def test_capped_structured_call_fits_input_and_generation_before_sending(self):
+        sink = Mock()
+        price = Price(1000, 2000, 4000)
+        meter = UsageMeter("example", sink, 4000, {"replay": price})
+        route = ModelRoute(
+            "cloudflare",
+            "replay",
+            "@cf/openai/gpt-oss-20b",
+            SecretStr("fixture"),
+            "synthetic",
+        )
+        router = ModelRouter(
+            replay_installation().policy,
+            {"reader": route},
+            {"test": Selection("reader")},
+            meter=meter,
+        )
+        requests = []
+
+        def respond(request):
+            requests.append(request.content)
+            return httpx.Response(
+                200,
+                json={
+                    "success": True,
+                    "result": {"response": '{"total":"42"}'},
+                },
+            )
+
+        call = router.structured("test", "invoice", Total)
+        with patch("httpx.HTTPTransport", return_value=httpx.MockTransport(respond)):
+            self.assertEqual(call.invoke("synthetic invoice 42"), Total(total="42"))
+            with self.assertRaises(LimitReached):
+                call.invoke("₹" * 4000)
+        self.assertEqual(len(requests), 1)
+        body = json.loads(requests[0])
+        self.assertIn("response_format", body)
+        self.assertLessEqual(
+            price.charge(len(requests[0]), body["max_tokens"]),
+            sink.reserve.call_args.args[-2],
+        )
+
     def test_unbounded_model_input_is_refused_before_dispatch(self):
         sink = Mock()
         build = Mock(side_effect=AssertionError("Unbounded request dispatched"))

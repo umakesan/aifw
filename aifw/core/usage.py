@@ -1,6 +1,7 @@
 """Record content-free usage and reserve a capped call before dispatch."""
 
 import asyncio
+import json
 import math
 import sys
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
@@ -15,6 +16,10 @@ from uuid import uuid4
 from langchain_core.callbacks import UsageMetadataCallbackHandler
 from langchain_core.messages.ai import add_usage
 from pydantic import StrictInt
+
+
+def json_utf8_length(value: object) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode())
 
 
 def _count(value: object) -> bool:
