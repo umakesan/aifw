@@ -201,3 +201,11 @@ Append-only. A change adds a new entry that supersedes the old one.
 - Why: Matches approved design 3.4 and keeps worldwide services blocked unless a rule names global on purpose.
 - Affects: aifw/policy admit; C6 Cloudflare tests; new unit C6a
 - Status: active
+
+## BD-026 - 2026-12-13 - Each document type has its own dispatcher
+- Decision: pending_decisions takes a document type name and lists only that type's pending decisions; dispatch_pending takes the finalizer's document type. One type can never block another type's dispatcher.
+- Options: A: per-type dispatcher; B: one finalize job with all finalizers keyed by type; C: one store per type
+- Decided by: captain (via firstmate) - "Captain answered 'option q', read by Firstmate as option A (q is next to a; there is no option Q): each document type has its own dispatcher. pending_decisions takes a document type name and lists only that type's pending decisions, and dispatch_pending takes the finalizer's document type. Record the answer in issues.md I-3, finish C5a on this basis with a test where statements and call notes share one store, and continue the plan. | Firstmate inbox 047 (captain's literal answer 'option q', read by Firstmate as option A)" | issue I-3, state/docs/evidence/issues.md
+- Why: Smallest change; each product's save code stays separate; one kind of document can never block another.
+- Affects: kit ReviewStore.pending_decisions, dispatch_pending; unit C5a
+- Status: active
