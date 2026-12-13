@@ -57,8 +57,11 @@ _JOINERS = {"\u200c", "\u200d"}
 _SIGNED = re.compile(r"[+−\-₹$€£(]?\s*\d")
 # A sign or bracket before the digits, even with spaces between, or a digit group.
 # A digit group, a touching currency mark, or a sign or bracket followed only
-# by spaces and currency marks, as in "- 840" and "− ₹ 840".
-_NUMBER_BEFORE = re.compile(r"(?:\d[,.]|[₹$€£]|[+−\-(][\s₹$€£]*)$")
+# by spaces, currency marks and currency codes, as in "- 840", "− ₹ 840" and
+# "− INR 840".
+_NUMBER_BEFORE = re.compile(
+    r"(?:\d[,.]|[₹$€£]|[+−\-(](?:[\s₹$€£]|(?:[A-Z]{3}|Rs\.?)(?=[\s₹$€£]|$))*)$"
+)
 _NUMBER_AFTER = re.compile(r"[,.]\d")
 
 

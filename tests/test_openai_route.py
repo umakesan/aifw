@@ -77,6 +77,53 @@ class OpenAIRouteTest(unittest.TestCase):
         usage = sink.finish.call_args.args[-1]
         self.assertEqual((usage.input_tokens, usage.output_tokens), (12, 3))
 
+    def test_a_cut_off_or_filtered_reply_is_a_content_free_invalid_output(self):
+        from aifw.core.failures import ModelOutputInvalid
+
+        marker = "SYNTHETIC-CUSTOMER-7731"
+        route = ModelRoute("openai", "replay", "gpt-4o-synthetic", SecretStr("fixture"))
+        router = ModelRouter(
+            replay_installation().policy,
+            {"writer": route},
+            {"test": Selection("writer")},
+        )
+        for reason in ("length", "content_filter"):
+            reply = {
+                "id": "chatcmpl-synthetic",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "gpt-4o-synthetic",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": '{"total":"' + marker,
+                        },
+                        "finish_reason": reason,
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 12,
+                    "completion_tokens": 3,
+                    "total_tokens": 15,
+                },
+            }
+            with (
+                self.subTest(reason=reason),
+                patch(
+                    "httpx.HTTPTransport",
+                    return_value=httpx.MockTransport(
+                        lambda request, reply=reply: httpx.Response(200, json=reply)
+                    ),
+                ),
+                self.assertRaises(ModelOutputInvalid) as failure,
+            ):
+                router.structured("test", "invoice", Total).invoke("made-up")
+            self.assertNotIn(marker, repr(failure.exception))
+            self.assertIsNone(failure.exception.__context__)
+            self.assertIsNone(failure.exception.__cause__)
+
 
 if __name__ == "__main__":
     unittest.main()

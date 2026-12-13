@@ -275,6 +275,23 @@ def _wrapped_denial(error: BaseException) -> Exception | None:
     return None
 
 
+# The OpenAI SDK reports a cut-off or filtered structured reply with the raw
+# response attached; it is invalid output like any other decoding failure.
+_SDK_DECODING_ERRORS = {
+    ("openai", "LengthFinishReasonError"),
+    ("openai", "ContentFilterFinishReasonError"),
+}
+
+
+def _decoding_failure(error: Exception) -> bool:
+    if isinstance(error, (ModelRefusalError, ValueError)):
+        return True
+    return any(
+        (kind.__module__.partition(".")[0], kind.__name__) in _SDK_DECODING_ERRORS
+        for kind in type(error).__mro__
+    )
+
+
 class _RetryableCall(RuntimeError):
     pass
 
@@ -512,7 +529,9 @@ class _SealedCall(Runnable[Any, Any]):
             refused = False
             try:
                 result = structured.invoke(payload, _inner_config(usage))
-            except (ModelRefusalError, ValueError):
+            except Exception as error:
+                if not _decoding_failure(error):
+                    raise
                 # SDK decoding errors can carry the response; keep only the fact.
                 refused = True
             if refused:
@@ -529,7 +548,9 @@ class _SealedCall(Runnable[Any, Any]):
             refused = False
             try:
                 result = await structured.ainvoke(payload, _inner_config(usage))
-            except (ModelRefusalError, ValueError):
+            except Exception as error:
+                if not _decoding_failure(error):
+                    raise
                 refused = True
             if refused:
                 raise ModelOutputInvalid()
