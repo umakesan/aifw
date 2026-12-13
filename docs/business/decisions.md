@@ -225,3 +225,11 @@ Append-only. A change adds a new entry that supersedes the old one.
 - Why: The owner authorized Astra in place of the queued reviewer
 - Affects: Review model only. Same-model F1 still needs a qualified verdict, and the independent U10 author stays separate.
 - Status: active
+
+## BD-029 - 2026-12-13 - Run the Astra correction round
+- Decision: Fix B1-B8 and I1-I8 in the triage order: records and outbound inputs, cap at dispatch and settlement, evidence and published knowledge, built-in bindings and Voice edge cases. Keep BD-022 and BD-027 in force.
+- Options: (n/a)
+- Decided by: captain (via firstmate) - "yes and i think it is switched to opus. | Firstmate inbox 053" | S14 aifw-astra-fix-round, triage-astra-052.md
+- Why: The fixes protect the agreed privacy, evidence and spending rules
+- Affects: C8 security gate, F1-F3, U03, U05-U08, C2, C3, C5; reviews must be independent of the Claude writer
+- Status: active
