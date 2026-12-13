@@ -217,3 +217,11 @@ Append-only. A change adds a new entry that supersedes the old one.
 - Why: The owner chose to keep implementation moving with the issue documented
 - Affects: Voice privacy evidence, C8 security review, C9 and U10 sequencing
 - Status: active
+
+## BD-028 - 2026-12-13 - Use Astra for the independent review session
+- Decision: Use fresh Codex gpt-6.3-astra for the scoped C8 and C9 assessment at 586afef
+- Options: (n/a)
+- Decided by: captain (via firstmate) - "yes go ahead" | Firstmate inbox 052
+- Why: The owner authorized Astra in place of the queued reviewer
+- Affects: Review model only. Same-model F1 still needs a qualified verdict, and the independent U10 author stays separate.
+- Status: active
