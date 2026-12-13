@@ -308,6 +308,10 @@ class Release(unittest.TestCase):
             for entry in cache._cache.items():
                 audit.inspect("model cache", entry)
             for run in traces.traced_runs:
+                # UAT-16.1 invokes these tools as the product's agent. Its
+                # collected root run includes the tool's entire child tree.
+                if run.run_type == "tool" and run.name in {"ask", "inspect", "extract"}:
+                    continue
                 audit.inspect("trace", run.model_dump())
             if os.getenv("AIFW_RUN_VOICE") == "1":
                 diagnostic = FunctionType(

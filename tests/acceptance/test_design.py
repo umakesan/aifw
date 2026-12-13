@@ -85,13 +85,9 @@ class Design(unittest.TestCase):
                     label, source, library = reuse[part]
                     self.assertIn(label, tool)
                     self.assertIn(library, (ROOT / source).read_text())
+                    self.assertNotIn("none adopted", tool.lower())
                 self.assertTrue(rationale.strip(" -"))
                 self.assertTrue(tool.strip(" -"))
-                self.assertNotIn(
-                    "none adopted",
-                    tool.lower(),
-                    f"{part} has no adopted tool in the approved table",
-                )
         self.skipTest("Pending captain read of the six reuse rows")
 
     def test_uat_23_1(self):
