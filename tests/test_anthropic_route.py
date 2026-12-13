@@ -139,6 +139,24 @@ class AnthropicRouteTest(unittest.TestCase):
             self.assertIsNotNone(model._async_client)
         self.assertEqual(exchange.requests, [])
 
+    def test_the_reservation_covers_the_body_and_the_hidden_tool_prompt(self):
+        # Anthropic adds a tool use system prompt that the body does not carry;
+        # its largest published size is 804 tokens (Claude Opus 4.7, forced tool).
+        # Each billed token of the body covers at least one of its bytes.
+        hidden = 804
+        sink = Mock()
+        price = Price(1000, 2000, 4000)
+        router = _router(UsageMeter("example", sink, 4000, {"replay": price}))
+        for text in ("synthetic total 42", "made-up " * 250):
+            with self.subTest(size=len(text)), Exchange(REPLY) as exchange:
+                router.structured("test", "invoice", Total).invoke(text)
+                [request] = exchange.requests
+                ceiling = json.loads(request.content)["max_tokens"]
+                reserved = sink.reserve.call_args.args[-2]
+                self.assertLessEqual(
+                    price.charge(len(request.content) + hidden, ceiling), reserved
+                )
+
     def test_calls_pass_the_policy_route_and_the_spending_cap(self):
         sink = Mock()
         price = Price(1000, 2000, 4000)

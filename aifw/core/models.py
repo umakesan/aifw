@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from random import uniform
 from types import MappingProxyType
-from typing import Any, TypedDict
+from typing import Any, NamedTuple, TypedDict
 
 import httpx
 from langchain_core.callbacks import AsyncCallbackHandler, BaseCallbackHandler
@@ -422,7 +422,28 @@ def _canonical(messages: list[BaseMessage], service: str) -> list[BaseMessage]:
     return sent
 
 
-def _input_bound(
+# Input tokens a provider adds that the request body does not carry: its chat
+# template and, with tools, its own system prompt. The largest published one is
+# Anthropic's tool use system prompt, 804 tokens (Claude Opus 4.7, forced tool).
+_FRAMING_TOKENS = 1024
+_FRAMING_TOKENS_PER_MESSAGE = 16
+
+
+class _Bounds(NamedTuple):
+    """What one capped call may send and what its reservation covers.
+
+    Each billed token of the body covers at least one of its bytes, as a token
+    of a byte-level or byte-fallback vocabulary does, and JSON escaping only
+    adds bytes. So a body within `request_bytes` bills at most `input_tokens`
+    of input, framing included.
+    """
+
+    request_bytes: int | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+
+
+def _request_bytes(
     messages: list[BaseMessage], schema: type[BaseModel] | None
 ) -> int | None:
     if any(not isinstance(message.content, str) for message in messages):
@@ -432,7 +453,7 @@ def _input_bound(
         if schema is not None:
             request["response_format"] = schema.model_json_schema()
             request["tools"] = [convert_to_openai_tool(schema)]
-        # Allow for the adapter's envelope, then verify the SDK's exact serialized body.
+        # Allow for the adapter's envelope; the transport checks the exact body.
         return json_utf8_length(request) + 512
     except (TypeError, ValueError):
         return None
@@ -796,9 +817,9 @@ class ModelRouter:
         config: ModelRoute,
         messages: list[BaseMessage],
         schema: type[BaseModel] | None,
-    ) -> tuple[int | None, int | None]:
+    ) -> _Bounds:
         if self.meter is None or self.meter.limit_paise is None or name in self.replay:
-            return None, None
+            return _Bounds()
         if config.provider not in {
             "openai",
             "vercel",
@@ -806,40 +827,45 @@ class ModelRouter:
             "google_genai",
             "cloudflare",
         }:
-            return None, None
+            return _Bounds()
         price = self.meter.prices.get(config.service)
         if price is None:
-            return None, None
+            return _Bounds()
+        body = (
+            _request_bytes(messages, schema) if price.input_paise_per_thousand else None
+        )
         inputs = (
-            _input_bound(messages, schema) if price.input_paise_per_thousand else None
+            None
+            if body is None
+            else body + _FRAMING_TOKENS + _FRAMING_TOKENS_PER_MESSAGE * len(messages)
         )
         if not price.output_paise_per_thousand:
-            return inputs, None
+            return _Bounds(body, inputs)
         remaining = (
             price.upper_paise * 1000 - (inputs or 0) * price.input_paise_per_thousand
         )
         outputs = remaining // price.output_paise_per_thousand
-        return inputs, outputs if outputs > 0 else None
+        return _Bounds(body, inputs, outputs if outputs > 0 else None)
 
     def _admit(
         self, name: str, data_class: str, payload, schema
-    ) -> tuple[ModelRoute, str, int | None, int | None, list[BaseMessage]]:
+    ) -> tuple[ModelRoute, str, _Bounds, list[BaseMessage]]:
         """Authorize the route and fix the messages it sends before any reservation."""
         config, endpoint = self._authorized(name, data_class)
         messages = _canonical(_messages(payload), config.service)
-        inputs, limit = self._bounds(name, config, messages, schema)
-        return config, endpoint, inputs, limit, messages
+        return config, endpoint, self._bounds(name, config, messages, schema), messages
 
     @contextmanager
     def _chat(self, name: str, data_class: str, purpose: str, payload, schema=None):
-        config, endpoint, inputs, limit, messages = self._admit(
+        config, endpoint, bounds, messages = self._admit(
             name, data_class, payload, schema
         )
+        limit = bounds.output_tokens
         scope = (
             self.meter.measure(
                 purpose,
                 config.service,
-                max_input_tokens=inputs,
+                max_input_tokens=bounds.input_tokens,
                 max_output_tokens=limit,
             )
             if self.meter
@@ -850,7 +876,7 @@ class ModelRouter:
                 yield _uncached(self.replay[name]()), usage, messages
                 return
             sync, async_, transport = self._clients(
-                config, endpoint, data_class, inputs, limit, usage
+                config, endpoint, data_class, bounds.request_bytes, limit, usage
             )
             with sync:
                 yield (
@@ -863,14 +889,15 @@ class ModelRouter:
     async def _achat(
         self, name: str, data_class: str, purpose: str, payload, schema=None
     ):
-        config, endpoint, inputs, limit, messages = self._admit(
+        config, endpoint, bounds, messages = self._admit(
             name, data_class, payload, schema
         )
+        limit = bounds.output_tokens
         scope = (
             self.meter.ameasure(
                 purpose,
                 config.service,
-                max_input_tokens=inputs,
+                max_input_tokens=bounds.input_tokens,
                 max_output_tokens=limit,
             )
             if self.meter
@@ -881,7 +908,7 @@ class ModelRouter:
                 yield _uncached(self.replay[name]()), usage, messages
                 return
             sync, async_, transport = self._clients(
-                config, endpoint, data_class, inputs, limit, usage
+                config, endpoint, data_class, bounds.request_bytes, limit, usage
             )
             with sync:
                 async with async_:
