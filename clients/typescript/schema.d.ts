@@ -82,6 +82,7 @@ export interface components {
             /** Data */
             data?: unknown;
             mark: components["schemas"]["ReviewMark"];
+            proof: components["schemas"]["ProofReport"];
         };
         /** ExtractionRequest */
         ExtractionRequest: {
@@ -94,6 +95,10 @@ export interface components {
         Field_Any_: {
             /** Value */
             value?: unknown;
+            /** Raw */
+            raw?: string | (string | {
+                [key: string]: string;
+            })[] | null;
             /**
              * Status
              * @enum {string}
@@ -170,6 +175,15 @@ export interface components {
             passage_id: string;
             /** Quote */
             quote: string;
+        };
+        /** ProofReport */
+        ProofReport: {
+            /** Checked */
+            checked: number;
+            /** Failed */
+            failed: {
+                [key: string]: string;
+            };
         };
         /** ReviewMark */
         ReviewMark: {

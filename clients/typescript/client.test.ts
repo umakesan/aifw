@@ -21,7 +21,9 @@ assert.equal(result.response.status, 200);
 assert.equal(result.data?.status, "complete");
 const total = result.data?.result?.fields.total;
 assert.equal(total?.value, 840);
+assert.equal(total?.raw, "840");
 assert.deepEqual(total?.proofs, [{kind: "page", document_id: "synthetic-invoice-pdf", page: 1, quote: "Total 840"}]);
+assert.deepEqual(result.data?.result?.proof, {checked: 2, failed: {}});
 
 const blocked = await client.GET("/jobs/{job_id}", {
   headers: {"x-synthetic-case": "different-synthetic-case"},

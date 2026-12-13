@@ -2,7 +2,9 @@
 
 from collections.abc import Callable
 from hashlib import sha256
-from hmac import new
+from hmac import compare_digest, digest
+from re import fullmatch
+from time import time
 from typing import Any, Literal, Protocol
 
 import httpx
@@ -12,6 +14,9 @@ from pydantic import SecretStr
 from aifw.core.contracts import Contract, NonEmpty, Scope
 from aifw.documents import Draft
 from aifw.policy import GuardedTransport, Policy
+
+_CALLBACK_MAX_AGE_SECONDS = 300
+_CALLBACK_CLOCK_SKEW_SECONDS = 30
 
 
 class ExtractionRequest(Contract):
@@ -65,7 +70,10 @@ def send_job_callback(
     """Deliver a signed result to a preconfigured product callback route."""
     endpoint = policy.routes[service].endpoint
     body = result.model_dump_json().encode()
-    signature = new(signing_key.get_secret_value().encode(), body, sha256).hexdigest()
+    key = signing_key.get_secret_value().encode()
+    if not key:
+        raise ValueError("A callback signing key is required")
+    timestamp = str(int(time()))
     with httpx.Client(
         transport=GuardedTransport(policy, service, "job_result"),
         trust_env=False,
@@ -77,7 +85,29 @@ def send_job_callback(
             content=body,
             headers={
                 "Content-Type": "application/json",
-                "X-AIFW-Signature": f"sha256={signature}",
+                "X-AIFW-Timestamp": timestamp,
+                "X-AIFW-Signature": _callback_signature(body, timestamp, key),
             },
         )
         response.raise_for_status()
+
+
+def _callback_signature(body: bytes, timestamp: str, key: bytes) -> str:
+    message = timestamp.encode("ascii") + b"." + body
+    return f"sha256={digest(key, message, sha256).hex()}"
+
+
+def verify_job_callback(
+    body: bytes, timestamp: str, signature: str, signing_key: SecretStr
+) -> bool:
+    """Verify the received bytes and timestamp before parsing the job result.
+
+    A receiver's product store handles duplicate deliveries within the window.
+    """
+    key = signing_key.get_secret_value().encode()
+    if not key or not fullmatch(r"[0-9]{1,12}", timestamp) or not signature.isascii():
+        return False
+    age = int(time()) - int(timestamp)
+    if not -_CALLBACK_CLOCK_SKEW_SECONDS <= age <= _CALLBACK_MAX_AGE_SECONDS:
+        return False
+    return compare_digest(_callback_signature(body, timestamp, key), signature)
