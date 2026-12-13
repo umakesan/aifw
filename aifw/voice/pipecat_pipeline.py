@@ -205,6 +205,16 @@ class _QuietPipecat:
 _QUIET = _QuietPipecat()
 
 
+def _complete(usage) -> bool:
+    """Pipecat reads an absent count as 0, so only a full, consistent report counts."""
+    if usage is None:
+        return False
+    counts = (usage.input_tokens, usage.output_tokens, usage.total_tokens)
+    return all(type(count) is int and count >= 0 for count in counts) and (
+        counts[2] == counts[0] + counts[1]
+    )
+
+
 def _live(session: VoiceSession, clock: TurnClock):
     from pipecat.services.openai.realtime.llm import OpenAIRealtimeLLMService
 
@@ -228,7 +238,7 @@ def _live(session: VoiceSession, clock: TurnClock):
             await super()._handle_evt_audio_delta(evt)
 
         async def _handle_evt_response_done(self, evt):
-            if evt.response.usage is not None:
+            if _complete(evt.response.usage):
                 self.unreported.discard(evt.response.id or "")
             await super()._handle_evt_response_done(evt)
 
@@ -489,9 +499,12 @@ async def _run_call(
         disconnected = True
         await worker.queue_frame(EndFrame())
 
-    failed = await drive_call(worker, session.settings.max_call_seconds)
-    if live is not None and live.unreported and usage:
-        usage["voice.live"].unreported()
+    try:
+        failed = await drive_call(worker, session.settings.max_call_seconds)
+    finally:
+        # Also on cancellation, before the metered scope settles the call.
+        if live is not None and live.unreported and usage:
+            usage["voice.live"].unreported()
     return CallRecord(
         session_id=line.session_id,
         mode=session.settings.mode,

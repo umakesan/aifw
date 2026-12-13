@@ -594,6 +594,68 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self._live_alone([created]))[1], {"r2"})
         self.assertEqual((await self._live_alone([created, cut_off]))[1], {"r2"})
         self.assertEqual((await self._live_alone([created, done]))[1], set())
+        for counts in (
+            {"output_tokens": 1, "total_tokens": 1},
+            {"input_tokens": 1, "output_tokens": 1, "total_tokens": 5},
+        ):
+            partial = {
+                "type": "response.done",
+                "response": {"id": "r2", "status": "completed", "usage": counts},
+            }
+            with self.subTest(counts=counts):
+                self.assertEqual(
+                    (await self._live_alone([created, partial]))[1], {"r2"}
+                )
+
+    async def test_a_cancelled_call_with_a_response_open_settles_at_the_bound(self):
+        from datetime import UTC, datetime
+        from unittest.mock import patch
+
+        from pydantic import SecretStr
+
+        from aifw.core.models import ModelRouter
+        from aifw.core.usage import CallUsage, Price
+        from aifw.policy import DataRule, Policy, Route
+        from aifw.voice import PhoneLine, VoiceSession, VoiceSettings, pipecat_pipeline
+
+        route = Route(
+            service="realtime",
+            endpoint="ws://127.0.0.1:9/realtime",
+            countries={"local"},
+            keeps_data_days=0,
+        )
+        rule = DataRule(services={"realtime"}, countries={"local"}, max_keep_days=0)
+        policy = Policy({"realtime": route}, {"call_audio": rule})
+        session = VoiceSession(
+            PhoneLine(object(), "synthetic-call", "synthetic-stream", "ws://phone"),
+            plan(),
+            policy,
+            ModelRouter(policy, {}, {}),
+            VoiceSettings(realtime_key=SecretStr("fixture"), max_call_seconds=10),
+        )
+        services = []
+        real_live = pipecat_pipeline._live
+
+        def capture(*args):
+            services.append(real_live(*args))
+            return services[-1]
+
+        async def cancelled(worker, seconds):
+            services[0].unreported.add("r9")
+            raise asyncio.CancelledError
+
+        usage = {"voice.live": CallUsage()}
+        usage["voice.live"].add_tokens(12, 3)
+        with (
+            patch.object(pipecat_pipeline, "_live", capture),
+            patch.object(pipecat_pipeline, "drive_call", cancelled),
+            self.assertRaises(asyncio.CancelledError),
+        ):
+            await pipecat_pipeline._run_call(session, usage)
+        report = usage["voice.live"].report(
+            "fixture", "voice.live", "realtime", datetime.now(UTC), Price(1, 1, 50)
+        )
+        self.assertIsNone(report.cost_paise)
 
     async def test_realtime_turn_and_interruption(self):
         await self._run("live")
