@@ -50,7 +50,7 @@ Store: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state
 - Astra per-unit technical and security verdict: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/evidence/reviews/verdict-astra-052.md - sha256 ff8e41b8faf2
 - Astra findings triage and proposed fix order: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/evidence/reviews/triage-astra-052.md - sha256 105de42b53a6
 - U09 paired loopback and direct extraction baseline: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/evidence/C9-loopback-baseline/result.json - sha256 2d2de56a22e7
-- Astra correction follow-up design (architect, information only): /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/design/09-astra-corrections.md - sha256 72f2b95e9981
+- Astra correction follow-up design (architect, information only): /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/design/09-astra-corrections.md - sha256 246e2bc69f6b
 - Astra round pre-check-in record at 47919c0: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/evidence/astra-round/R-gate-summary.md - sha256 0b4619cdce3e
 - Triage of the A1-A6 and F1 reviews: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/evidence/reviews/triage-round-A.md - sha256 665425a1710f
 - Resume note for the second correction round: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/evidence/astra-round/resume-round-B.md - sha256 c28f15ef1be0
@@ -60,7 +60,7 @@ Store: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state
 (none)
 
 ## Decision log
-- 29 entries, last BD-029 (docs/business/decisions.md)
+- 33 entries, last BD-033 (docs/business/decisions.md)
 
 ## Work state
 Plan units:
@@ -99,7 +99,7 @@ Plan units:
 - A12: done (0cdc814)
 In flight:
 - none
-Git (at last save): branch fm/aifw-framework-sdlc; last commit 0cdc814 End Voice calls as failed unless they finish cleanly, and place replies at the phone socket
+Git (at last save): branch fm/aifw-framework-sdlc; last commit c03dcdc Checkpoint the end of the second correction round
 
 ## Versions seen
 brainstorming 7.0.0, grill-me sha-74147eb6, pstack 0.9.184, impeccable 4.8.0

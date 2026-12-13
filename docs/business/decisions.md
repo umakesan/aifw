@@ -233,3 +233,35 @@ Append-only. A change adds a new entry that supersedes the old one.
 - Why: The fixes protect the agreed privacy, evidence and spending rules
 - Affects: C8 security gate, F1-F3, U03, U05-U08, C2, C3, C5; reviews must be independent of the Claude writer
 - Status: active
+
+## BD-030 - 2026-12-13 - Accept: Vision selects from reader quotes, never sends the image to a model
+- Decision: Keep the code: inspect cleans the image, a reader (Docling local or Datalab) returns ImageRegion text and boxes, and the model selects from the quotes only. The image is never sent to a model. Accepted design change to 02 §2.1; no code change.
+- Options: (n/a)
+- Decided by: captain (via firstmate) - ""Yea" | Firstmate inbox 059 (architecture scout report, section Code compared with the approved design)" | aifw/vision/__init__.py:57-80; design 02 §2.1
+- Why: Captain accepted the built behavior as the design
+- Affects: Design 02 §2.1 vision path; no code
+- Status: active
+
+## BD-031 - 2026-12-13 - Accept: ImageRegion.quote is required
+- Decision: Keep the code: ImageRegion.quote is required, not optional. Accepted design change to 01 §1.2; no code change.
+- Options: (n/a)
+- Decided by: captain (via firstmate) - ""Yea" | Firstmate inbox 059 (architecture scout report, section Code compared with the approved design)" | aifw/core/contracts.py:58-63; design 01 §1.2
+- Why: Captain accepted the built behavior as the design
+- Affects: Design 01 §1.2 contract; no code
+- Status: active
+
+## BD-032 - 2026-12-13 - Accept: no live-mode goal noting during the call in this release
+- Decision: Keep the code: live mode does not note goals during the call. Notes come only from call_notes after the call. In-call goal noting is deferred beyond this release. Accepted design change to 04 §4.4; no code change.
+- Options: (n/a)
+- Decided by: captain (via firstmate) - ""Yea" | Firstmate inbox 059 (architecture scout report, section Code compared with the approved design)" | aifw/voice/__init__.py:132-147; design 04 §4.4
+- Why: Captain accepted the built behavior and deferred the feature
+- Affects: Design 04 §4.4; release scope; no code
+- Status: active
+
+## BD-033 - 2026-12-13 - Accept: usage rows use outcome and charge_basis, no reason_code
+- Decision: Keep the code: aifw_usage_calls records outcome and charge_basis and has no reason_code column. Accepted design change to 01 §1.7; no code change.
+- Options: (n/a)
+- Decided by: captain (via firstmate) - ""Yea" | Firstmate inbox 059 (architecture scout report, section Code compared with the approved design)" | aifw/usage_postgres.py:40-54; design 01 §1.7
+- Why: Captain accepted the built behavior as the design
+- Affects: Design 01 §1.7 usage rows; no code
+- Status: active
