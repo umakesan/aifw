@@ -58,6 +58,13 @@ class _CheckedSocket:
     def __init__(self, socket: Any, authorize: Callable[[], None]):
         self._socket = socket
         self._authorize = authorize
+        self.on_sent: Callable[[], None] | None = None
+        """Called once, after the next send that the socket completes."""
+
+    def _sent(self) -> None:
+        mark, self.on_sent = self.on_sent, None
+        if mark is not None:
+            mark()
 
     def __getattr__(self, name: str):
         return getattr(self._socket, name)
@@ -71,11 +78,15 @@ class _CheckedSocket:
 
     async def send_text(self, message: str):
         self._authorize()
-        return await self._socket.send_text(message)
+        result = await self._socket.send_text(message)
+        self._sent()
+        return result
 
     async def send_bytes(self, message: bytes):
         self._authorize()
-        return await self._socket.send_bytes(message)
+        result = await self._socket.send_bytes(message)
+        self._sent()
+        return result
 
     async def accept(self, *args, **kwargs):
         self._authorize()
@@ -119,18 +130,27 @@ class _TimedOutput(FastAPIWebsocketOutputTransport):
     `write_audio_frame` sends the frame, then sleeps to pace playback, and the
     frame moves on only after that sleep, so a later processor sees it late.
     The send itself can also wait, for example while the resampler starts.
-    So the position is taken in `_write_frame`, right after the send.
+    Pipecat also absorbs a failed send and reports an empty payload as written.
+    So the position is taken when the socket completes the frame's send.
     """
 
-    def __init__(self, *args, clock: TurnClock, **kwargs):
+    def __init__(self, *args, clock: TurnClock, socket: _CheckedSocket, **kwargs):
         super().__init__(*args, **kwargs)
         self._clock = clock
+        self._socket = socket
 
     async def _write_frame(self, frame: Frame) -> bool:
-        written = await super()._write_frame(frame)
-        if written and isinstance(frame, OutputAudioRawFrame):
+        if not isinstance(frame, OutputAudioRawFrame):
+            return await super()._write_frame(frame)
+
+        def place() -> None:
             self._clock.sent(frame.num_frames, frame.sample_rate, self._clock.call_ms())
-        return written
+
+        self._socket.on_sent = place
+        try:
+            return await super()._write_frame(frame)
+        finally:
+            self._socket.on_sent = None
 
 
 class _TimedInput(FastAPIWebsocketInputTransport):
@@ -151,14 +171,22 @@ class _TimedInput(FastAPIWebsocketInputTransport):
 
 class _PhoneTransport(FastAPIWebsocketTransport):
     def __init__(
-        self, websocket: Any, params: FastAPIWebsocketParams, clock: TurnClock
+        self,
+        websocket: _CheckedSocket,
+        params: FastAPIWebsocketParams,
+        clock: TurnClock,
     ):
-        super().__init__(websocket, params)
+        super().__init__(cast(Any, websocket), params)
         self._input = _TimedInput(
             self, self._client, self._params, name=self._input_name, clock=clock
         )
         self._output = _TimedOutput(
-            self, self._client, self._params, name=self._output_name, clock=clock
+            self,
+            self._client,
+            self._params,
+            name=self._output_name,
+            clock=clock,
+            socket=websocket,
         )
 
 
@@ -416,7 +444,7 @@ async def _run_call(
 
     clock = TurnClock()
     transport = _PhoneTransport(
-        cast(Any, _CheckedSocket(line.websocket, authorize_phone)),
+        _CheckedSocket(line.websocket, authorize_phone),
         FastAPIWebsocketParams(
             audio_in_enabled=True,
             audio_out_enabled=True,

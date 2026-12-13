@@ -657,6 +657,59 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsNone(report.cost_paise)
 
+    async def test_only_reply_audio_the_phone_socket_took_is_on_the_timeline(self):
+        from unittest.mock import Mock
+
+        from pipecat.frames.frames import OutputAudioRawFrame
+        from pipecat.serializers.base_serializer import FrameSerializer
+        from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams
+        from starlette.websockets import WebSocketState
+
+        from aifw.voice.pipecat_pipeline import _CheckedSocket, _PhoneTransport
+        from aifw.voice.turns import TurnClock
+
+        class Payload(FrameSerializer):
+            def __init__(self, payload):
+                super().__init__()
+                self.payload = payload
+
+            async def serialize(self, frame):
+                return self.payload
+
+            async def deserialize(self, data):
+                return None
+
+        class Phone:
+            client_state = application_state = WebSocketState.CONNECTED
+
+            def __init__(self, fails: bool):
+                self.fails = fails
+
+            async def send_text(self, message):
+                if self.fails:
+                    raise RuntimeError("synthetic closed socket")
+
+        frame = OutputAudioRawFrame(
+            audio=b"\0" * 640, sample_rate=16000, num_channels=1
+        )
+        for fails, payload, placed in (
+            (False, "media", 1),
+            (True, "media", 0),
+            (False, None, 0),
+        ):
+            with self.subTest(fails=fails, payload=payload):
+                clock = TurnClock()
+                clock.sent = Mock(wraps=clock.sent)
+                transport = _PhoneTransport(
+                    _CheckedSocket(Phone(fails), lambda: None),
+                    FastAPIWebsocketParams(
+                        audio_out_enabled=True, serializer=Payload(payload)
+                    ),
+                    clock,
+                )
+                await transport.output()._write_frame(frame)
+                self.assertEqual(clock.sent.call_count, placed)
+
     async def test_realtime_turn_and_interruption(self):
         await self._run("live")
 
