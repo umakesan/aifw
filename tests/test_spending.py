@@ -212,6 +212,45 @@ class MeterTest(unittest.TestCase):
         usage = sink.finish.call_args.args[-1]
         self.assertEqual(reconcile(usage, 50), (0, "none"))
 
+    def test_each_provider_ceiling_is_read_from_its_own_field(self):
+        from aifw.core.models import _ModelTransport
+        from aifw.policy import GuardedAsyncTransport, GuardedTransport
+
+        policy = replay_installation().policy
+        cases = (
+            ("openai", {"max_completion_tokens": 10}, True),
+            ("anthropic", {"max_tokens": 10}, True),
+            ("google_genai", {"generationConfig": {"maxOutputTokens": 10}}, True),
+            ("cloudflare", {"max_tokens": 10}, True),
+            ("anthropic", {"max_output_tokens": 10}, False),
+            ("google_genai", {"max_tokens": 10}, False),
+            ("openai", {"max_tokens": 0}, False),
+        )
+        for provider, body, sent in cases:
+            with self.subTest(provider=provider, body=body):
+                answered: list[bytes] = []
+                inner = httpx.MockTransport(
+                    lambda request, answered=answered: (
+                        answered.append(request.content) or httpx.Response(200)
+                    )
+                )
+                transport = _ModelTransport(
+                    GuardedTransport(policy, "replay", "invoice", inner),
+                    GuardedAsyncTransport(policy, "replay", "invoice", inner),
+                    None,
+                    10,
+                    provider=provider,
+                )
+                request = httpx.Request(
+                    "POST", "http://127.0.0.1:9/replay", json={"model": "x", **body}
+                )
+                if sent:
+                    transport.handle_request(request)
+                else:
+                    with self.assertRaises(LimitReached):
+                        transport.handle_request(request)
+                self.assertEqual(len(answered), int(sent))
+
     def test_a_failure_after_the_send_books_the_bound(self):
         price = Price(1000, 1000, 50)
         cases = (

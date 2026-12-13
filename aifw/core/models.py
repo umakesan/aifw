@@ -65,23 +65,28 @@ class Selection:
             raise ValueError("Model attempts must be between 1 and 5")
 
 
-_CEILING_KEYS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
+# Where each provider's request carries its output token ceiling.
+_CEILING_PATHS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "openai": (("max_completion_tokens",), ("max_tokens",)),
+    "vercel": (("max_completion_tokens",), ("max_tokens",)),
+    "anthropic": (("max_tokens",),),
+    "google_genai": (("generationConfig", "maxOutputTokens"),),
+    "cloudflare": (("max_tokens",),),
+}
 
 
-def _output_ceiling(body: bytes) -> int | None:
-    """The output token ceiling the serialized provider request carries."""
+def _output_ceiling(body: bytes, provider: str) -> int | None:
+    """The positive output ceiling at the provider's own field, if present."""
     try:
         request = json.loads(body)
     except ValueError:
         return None
-    if not isinstance(request, dict):
-        return None
-    for key in _CEILING_KEYS:
-        if type(request.get(key)) is int:
-            return request[key]
-    generation = request.get("generationConfig")
-    if isinstance(generation, dict) and type(generation.get("maxOutputTokens")) is int:
-        return generation["maxOutputTokens"]
+    for path in _CEILING_PATHS.get(provider, ()):
+        value: object = request
+        for key in path:
+            value = value.get(key) if isinstance(value, dict) else None
+        if type(value) is int and value > 0:
+            return value
     return None
 
 
@@ -98,7 +103,10 @@ class _ModelTransport(httpx.BaseTransport, httpx.AsyncBaseTransport):
         max_request_bytes: int | None,
         max_output_tokens: int | None = None,
         usage: CallUsage | None = None,
+        *,
+        provider: str = "",
     ):
+        self.provider = provider
         self.sync = sync
         self.async_ = async_
         self.max_request_bytes = max_request_bytes
@@ -109,7 +117,7 @@ class _ModelTransport(httpx.BaseTransport, httpx.AsyncBaseTransport):
         if self.max_request_bytes is not None and len(body) > self.max_request_bytes:
             raise LimitReached("Serialized request exceeds the reserved input bound")
         if self.max_output_tokens is not None:
-            ceiling = _output_ceiling(body)
+            ceiling = _output_ceiling(body, self.provider)
             if ceiling is None or ceiling > self.max_output_tokens:
                 raise LimitReached("Request lacks the reserved output ceiling")
 
@@ -664,6 +672,7 @@ class ModelRouter:
             input_bound,
             output_limit,
             usage,
+            provider=config.provider,
         )
         options: _ClientOptions = {
             "base_url": endpoint,
