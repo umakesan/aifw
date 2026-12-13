@@ -38,37 +38,44 @@ def _event(kind: str, data: dict) -> str:
     return f"event: {kind}\ndata: {json.dumps({'type': kind, **data})}\n\n"
 
 
-STREAM = "".join(
-    (
-        _event(
-            "message_start",
-            {
-                "message": {
-                    **REPLY,
-                    "content": [],
-                    "stop_reason": None,
-                    "usage": {"input_tokens": 12, "output_tokens": 1},
-                }
-            },
-        ),
-        _event(
-            "content_block_start",
-            {"index": 0, "content_block": {"type": "text", "text": ""}},
-        ),
-        _event(
-            "content_block_delta",
-            {"index": 0, "delta": {"type": "text_delta", "text": "made-up reply"}},
-        ),
-        _event("content_block_stop", {"index": 0}),
-        _event(
-            "message_delta",
-            {
-                "delta": {"stop_reason": "end_turn", "stop_sequence": None},
-                "usage": {"input_tokens": 12, "output_tokens": 3},
-            },
-        ),
-        _event("message_stop", {}),
+def _stream(started: dict, final: dict) -> str:
+    """A synthetic stream; `message_delta` counts are cumulative and may omit some."""
+    return "".join(
+        (
+            _event(
+                "message_start",
+                {
+                    "message": {
+                        **REPLY,
+                        "content": [],
+                        "stop_reason": None,
+                        "usage": started,
+                    }
+                },
+            ),
+            _event(
+                "content_block_start",
+                {"index": 0, "content_block": {"type": "text", "text": ""}},
+            ),
+            _event(
+                "content_block_delta",
+                {"index": 0, "delta": {"type": "text_delta", "text": "made-up reply"}},
+            ),
+            _event("content_block_stop", {"index": 0}),
+            _event(
+                "message_delta",
+                {
+                    "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                    "usage": final,
+                },
+            ),
+            _event("message_stop", {}),
+        )
     )
+
+
+STREAM = _stream(
+    {"input_tokens": 12, "output_tokens": 1}, {"input_tokens": 12, "output_tokens": 3}
 )
 
 
@@ -125,7 +132,9 @@ class AnthropicRouteTest(unittest.TestCase):
             Exchange(REPLY) as exchange,
             _router()._chat("writer", "invoice", "test", "made-up") as (model, _),
         ):
-            self.assertEqual(type(model).__name__, "ChatAnthropic")
+            from langchain_anthropic import ChatAnthropic
+
+            self.assertIsInstance(model, ChatAnthropic)
             self.assertIsNotNone(model._client)
             self.assertIsNotNone(model._async_client)
         self.assertEqual(exchange.requests, [])
@@ -199,6 +208,80 @@ class AnthropicRouteTest(unittest.TestCase):
             [(usage.input_tokens, usage.output_tokens) for usage in booked],
             [(12, 3), (12, 3)],
         )
+
+    def test_a_stream_keeps_input_counts_that_the_final_event_omits(self):
+        price = Price(1000, 2000, 4000)
+        cases = (
+            ({"input_tokens": 12, "output_tokens": 1}, (12, 3), 18),
+            (
+                {
+                    "input_tokens": 7,
+                    "cache_read_input_tokens": 5,
+                    "output_tokens": 1,
+                },
+                (12, 3),
+                18,
+            ),
+        )
+        for started, counts, cost in cases:
+            with self.subTest(started=started):
+                sink = Mock()
+                chat = _router(UsageMeter("example", sink, 4000, {"replay": price}))
+                chat = chat.chat_model("test", "invoice")
+
+                async def collect(chat=chat):
+                    return [chunk async for chunk in chat.astream("made-up")]
+
+                with Exchange(_stream(started, {"output_tokens": 3})):
+                    list(chat.stream("made-up"))
+                    asyncio.run(collect())
+                booked = [call.args[-1] for call in sink.finish.call_args_list]
+                self.assertEqual(
+                    [(u.input_tokens, u.output_tokens, u.cost_paise) for u in booked],
+                    [(*counts, cost)] * 2,
+                )
+
+    def test_a_transport_refusal_reaches_the_caller_as_itself(self):
+        from aifw.core.models import _ModelTransport
+
+        def refuse(self, body):
+            raise LimitReached("Serialized request exceeds the reserved input bound")
+
+        route = ModelRoute("anthropic", "replay", "synthetic", SecretStr("fixture"))
+        router = ModelRouter(
+            replay_installation().policy,
+            {"writer": route},
+            {"test": Selection("writer", attempts=3)},
+            meter=UsageMeter(
+                "example", Mock(), 4000, {"replay": Price(1000, 2000, 4000)}
+            ),
+        )
+        structured = router.structured("test", "invoice", Total)
+        chat = router.chat_model("test", "invoice")
+
+        async def collect():
+            return [chunk async for chunk in chat.astream("made-up")]
+
+        calls = (
+            lambda: structured.invoke("made-up"),
+            lambda: asyncio.run(structured.ainvoke("made-up")),
+            lambda: list(chat.stream("made-up")),
+            lambda: asyncio.run(collect()),
+        )
+        for number, call in enumerate(calls):
+            with (
+                self.subTest(call=number),
+                Exchange(REPLY) as exchange,
+                patch.object(_ModelTransport, "_check", refuse),
+                patch.object(_ModelTransport, "_checked", lambda self: True),
+                patch("aifw.core.models.time.sleep") as slept,
+                self.assertRaises(LimitReached) as refused,
+            ):
+                call()
+            self.assertEqual(exchange.requests, [])
+            slept.assert_not_called()
+            self.assertIsNone(refused.exception.__context__)
+            self.assertIsNone(refused.exception.__cause__)
 
     def test_a_request_off_the_route_is_refused_before_it_leaves(self):
         import httpx2

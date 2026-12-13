@@ -178,23 +178,16 @@ def _provider_chat(
             timeout=config.timeout_seconds,
         )
     if config.provider == "anthropic":
-        from langchain_anthropic import ChatAnthropic
-
-        from aifw.core.httpx2_bridge import httpx2_clients
+        from aifw.core.anthropic_chat import anthropic_chat
 
         assert key is not None
-        sync2, async2 = httpx2_clients(transport, endpoint, config.timeout_seconds)
-        # mypy reads the pydantic aliases; the field names keep the SDK defaults.
-        return ChatAnthropic(  # type: ignore[call-arg]
-            model=config.model,
-            base_url=endpoint,
-            api_key=SecretStr(key),
-            max_tokens=max_output_tokens,
-            max_retries=0,
-            cache=False,
-            http_client=sync2,
-            http_async_client=async2,
-            timeout=config.timeout_seconds,
+        return anthropic_chat(
+            config.model,
+            endpoint,
+            key,
+            transport,
+            max_output_tokens,
+            config.timeout_seconds,
         )
     if config.provider == "google_genai":
         from langchain_google_genai import ChatGoogleGenerativeAI
@@ -252,6 +245,24 @@ def _provider_chat(
 _SDK_MODULES = {"openai", "anthropic", "google", "ollama"}
 _RETRY_STATUS = {408, 429, 500, 502, 503, 504}
 _MAX_RETRY_AFTER = 30
+
+
+def _wrapped_denial(error: BaseException) -> Exception | None:
+    """A guarded-transport refusal that an SDK wrapped as a connection failure.
+
+    The wrapper holds the request, so the caller gets a fresh framework error,
+    raised outside the handler so that it has no context.
+    """
+    seen: set[int] = set()
+    cause = error.__cause__ or error.__context__
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        if isinstance(cause, PolicyDenied):
+            return PolicyDenied(cause.denial)
+        if isinstance(cause, LimitReached):
+            return LimitReached(*cause.args)
+        cause = cause.__cause__ or cause.__context__
+    return None
 
 
 class _RetryableCall(RuntimeError):
@@ -521,10 +532,14 @@ class _SealedCall(Runnable[Any, Any]):
                 try:
                     return self._invoke_once(name, payload)
                 except Exception as error:
+                    denial = _wrapped_denial(error)
                     delay = self._delay(error, attempt)
-                    if delay is None:
+                    if delay is None and denial is None:
                         raise
-                time.sleep(delay)
+                if denial is not None:
+                    raise denial
+                if delay is not None:
+                    time.sleep(delay)
         raise AssertionError("unreachable")
 
     async def _ainvoke(self, payload):
@@ -534,10 +549,14 @@ class _SealedCall(Runnable[Any, Any]):
                 try:
                     return await self._ainvoke_once(name, payload)
                 except Exception as error:
+                    denial = _wrapped_denial(error)
                     delay = self._delay(error, attempt)
-                    if delay is None:
+                    if delay is None and denial is None:
                         raise
-                await asyncio.sleep(delay)
+                if denial is not None:
+                    raise denial
+                if delay is not None:
+                    await asyncio.sleep(delay)
         raise AssertionError("unreachable")
 
     def _stream(self, payload) -> Generator[Any, None, None]:
@@ -554,10 +573,14 @@ class _SealedCall(Runnable[Any, Any]):
                             yield chunk
                     return
                 except Exception as error:
+                    denial = None if started else _wrapped_denial(error)
                     delay = None if started else self._delay(error, attempt)
-                    if delay is None:
+                    if delay is None and denial is None:
                         raise
-                time.sleep(delay)
+                if denial is not None:
+                    raise denial
+                if delay is not None:
+                    time.sleep(delay)
 
     async def _astream(self, payload) -> AsyncGenerator[Any, None]:
         payload = _messages(self._payload(payload))
@@ -573,10 +596,14 @@ class _SealedCall(Runnable[Any, Any]):
                             yield chunk
                     return
                 except Exception as error:
+                    denial = None if started else _wrapped_denial(error)
                     delay = None if started else self._delay(error, attempt)
-                    if delay is None:
+                    if delay is None and denial is None:
                         raise
-                await asyncio.sleep(delay)
+                if denial is not None:
+                    raise denial
+                if delay is not None:
+                    await asyncio.sleep(delay)
 
     def invoke(self, input, config: RunnableConfig | None = None, **kwargs):
         if self.schema is None:
