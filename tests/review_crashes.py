@@ -2,7 +2,6 @@
 
 import os
 import sys
-from contextlib import nullcontext
 from pathlib import Path
 
 # The subprocess loads the checkout, including its fixture examples.
@@ -92,7 +91,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    from zero_egress import zero_egress
+    from zero_egress import guard_until_exit
 
-    with zero_egress() if os.getenv("AIFW_ZERO_EGRESS") else nullcontext():
-        main()
+    if os.getenv("AIFW_ZERO_EGRESS"):
+        guard_until_exit()
+    main()
