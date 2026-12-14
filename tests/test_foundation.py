@@ -170,6 +170,17 @@ class FoundationTest(unittest.TestCase):
             "Refund - R$ 840",
             "Refund - inr 840",
             "Refund - Rupees 840",
+            "Refund-840",
+            "Total(840)",
+            "Total:-840",
+            "x-840",
+            "Refund –840",
+            "Refund —840",
+            "Refund ‐840",
+            "Refund -¥840",
+            "Refund -₨ 840",
+            "Balance 840-",
+            "Balance 840 CR",
             "Total INR 840",
             "Sub-total 840",
             "Pre-tax INR 840",
@@ -182,6 +193,17 @@ class FoundationTest(unittest.TestCase):
             report.failed,
             {quote: "value_not_in_quote" for quote in quotes[:-3]},
         )
+
+    def test_the_sign_check_reads_only_a_short_tail(self):
+        import time
+
+        # Many signed copies of the span before the one that proves it.
+        quote = "Refund -840 " * 4_000 + "Total 840"
+        located = (PageQuote(document_id="made-up", page=1, quote=quote),)
+        started = time.monotonic()
+        report = check_proofs({"total": found("840", quote)}, located)
+        self.assertEqual(report.failed, {})
+        self.assertLess(time.monotonic() - started, 2)
 
     def test_whole_money_prefix_and_bounded_matching(self):
         import time

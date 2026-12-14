@@ -54,16 +54,27 @@ def _same_location(proof: Proof, source: Proof) -> bool:
 
 
 _JOINERS = {"\u200c", "\u200d"}
-_SIGNED = re.compile(r"[+−\-₹$€£(]?\s*\d")
-# A sign or bracket before the digits, even with spaces between, or a digit group.
+# Signs: plus, minus, the hyphen and dash forms that PDF text uses for a
+# minus, and an opening bracket. Currency marks that can touch a number.
+_SIGNS = "+\u2212\\-(\u2010-\u2015\ufe63\uff0d"
+_MARKS = "₹$€£¥₨"
+_SIGNED = re.compile(rf"[{_SIGNS}{_MARKS}]?\s*\d")
 # A digit group, a touching currency mark, or a sign or bracket followed only
 # by spaces, currency marks and short currency words, as in "- 840",
 # "− ₹ 840", "− INR 840", "- US$ 840" and "- Rupees 840". A hyphen inside a
-# word, as in "Sub-total 840", is not a sign.
+# word, as in "Sub-total 840", is not a sign when a word follows it, but a
+# sign that only spaces and marks part from the digits always is, as in
+# "Refund-840" and "Total(840)".
+_WORD = rf"[A-Za-z]{{1,8}}\.?(?=[\s{_MARKS}]|$)"
 _NUMBER_BEFORE = re.compile(
-    r"(?:\d[,.]|[₹$€£]|(?<![^\W_])[+−\-(](?:[\s₹$€£]|[A-Za-z]{1,8}\.?(?=[\s₹$€£]|$))*)$"
+    rf"(?:\d[,.]|[{_MARKS}]"
+    rf"|(?<![^\W_])[{_SIGNS}](?:[\s{_MARKS}]|{_WORD})*"
+    rf"|[{_SIGNS}][\s{_MARKS}]*)$"
 )
-_NUMBER_AFTER = re.compile(r"[,.]\d")
+# A digit group, a trailing minus as in "840-", or a credit or debit mark.
+_NUMBER_AFTER = re.compile(rf"[,.]\d|[{_SIGNS}](?![\w])|\s?(?:CR|DR|Cr|Dr)\b")
+# The text is whitespace-normalized, so a sign and its words fit in this tail.
+_TAIL = 64
 
 
 def _joins(char: str) -> bool:
@@ -85,7 +96,10 @@ def _complete(span: str, text: str, start: int, end: int) -> bool:
         return False
     return not (
         _SIGNED.match(span)
-        and (_NUMBER_BEFORE.search(text[:start]) or _NUMBER_AFTER.match(text, end))
+        and (
+            _NUMBER_BEFORE.search(text, max(0, start - _TAIL), start)
+            or _NUMBER_AFTER.match(text, end)
+        )
     )
 
 
