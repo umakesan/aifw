@@ -58,9 +58,10 @@ _SIGNED = re.compile(r"[+−\-₹$€£(]?\s*\d")
 # A sign or bracket before the digits, even with spaces between, or a digit group.
 # A digit group, a touching currency mark, or a sign or bracket followed only
 # by spaces, currency marks and short currency words, as in "- 840",
-# "− ₹ 840", "− INR 840", "- US$ 840" and "- Rupees 840".
+# "− ₹ 840", "− INR 840", "- US$ 840" and "- Rupees 840". A hyphen inside a
+# word, as in "Sub-total 840", is not a sign.
 _NUMBER_BEFORE = re.compile(
-    r"(?:\d[,.]|[₹$€£]|[+−\-(](?:[\s₹$€£]|[A-Za-z]{1,8}\.?(?=[\s₹$€£]|$))*)$"
+    r"(?:\d[,.]|[₹$€£]|(?<![^\W_])[+−\-(](?:[\s₹$€£]|[A-Za-z]{1,8}\.?(?=[\s₹$€£]|$))*)$"
 )
 _NUMBER_AFTER = re.compile(r"[,.]\d")
 

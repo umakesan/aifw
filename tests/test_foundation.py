@@ -171,6 +171,8 @@ class FoundationTest(unittest.TestCase):
             "Refund - inr 840",
             "Refund - Rupees 840",
             "Total INR 840",
+            "Sub-total 840",
+            "Pre-tax INR 840",
         )
         located = tuple(
             PageQuote(document_id="made-up", page=1, quote=quote) for quote in quotes
@@ -178,7 +180,7 @@ class FoundationTest(unittest.TestCase):
         report = check_proofs({quote: found("840", quote) for quote in quotes}, located)
         self.assertEqual(
             report.failed,
-            {quote: "value_not_in_quote" for quote in quotes[:-1]},
+            {quote: "value_not_in_quote" for quote in quotes[:-3]},
         )
 
     def test_whole_money_prefix_and_bounded_matching(self):
