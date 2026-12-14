@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aifw-langgraph"
+version = "0.1.0"
+description = "Optional product-owned LangGraph workflows for aifw"
+requires-python = ">=3.11.5"
+dependencies = [
+    "aifw==0.1.0",
+    "langgraph==1.3.3",
+    "langgraph-checkpoint-postgres==3.3.0",
+    "psycopg[binary,pool]>=3.3.10,<4",
+]
+
+[tool.uv.sources]
+aifw = { workspace = true }
+
+[tool.setuptools.packages.find]
+include = ["aifw_langgraph", "aifw_langgraph.*"]

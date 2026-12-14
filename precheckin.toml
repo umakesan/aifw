@@ -1,0 +1,11 @@
+[project]
+format = "ruff format --check aifw kit tests"
+lint = "ruff check aifw kit tests"
+typecheck = "mypy aifw kit --exclude kit/build"
+test = "python3 scripts/prove.py --require-all"
+build = "python3 scripts/build-wheels.py"
+ui_detect = "none: Python library and headless local examples"
+
+[licenses]
+allow = ["MIT", "ISC", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "0BSD", "CC0-1.0", "Unlicense", "Python-2.0", "CC-BY-4.0"]
+deny = ["AGPL-3.0", "AGPL-3.0-only", "AGPL-3.0-or-later", "GPL-3.0", "GPL-3.0-only", "GPL-3.0-or-later", "SSPL-1.0"]
