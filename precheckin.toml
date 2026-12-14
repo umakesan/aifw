@@ -9,3 +9,10 @@ ui_detect = "none: Python library and headless local examples"
 [licenses]
 allow = ["MIT", "ISC", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "0BSD", "CC0-1.0", "Unlicense", "Python-2.0", "CC-BY-4.0"]
 deny = ["AGPL-3.0", "AGPL-3.0-only", "AGPL-3.0-or-later", "GPL-3.0", "GPL-3.0-only", "GPL-3.0-or-later", "SSPL-1.0"]
+
+[[waivers]]
+check = "semgrep"
+reason = "Two avoid-sqlalchemy-text findings at aifw/knowledge/__init__.py (_CURRENT and _RETIRE): both statements are joined only from module constants (_UNIT), and every variable value is a bound parameter, so no outside text reaches the SQL. Judged false positives by the lead and by the independent C9 security review (reviews/verdict-C9-A25-security-sonnet.md). Re-check if any new Semgrep finding appears or if those statements change."
+words = "lets go with your recommendation but if these are not critical i would like to get this into git so team can start looking at it and using it which will bring out more things"
+by = "captain (via Firstmate inbox 069, recommendation 2A)"
+expires = "2027-03-14"

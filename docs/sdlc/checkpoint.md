@@ -21,6 +21,7 @@ Store: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state
 - S10 S10: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/evidence/python-floor-scope-041.md - sha256 154d81ccfe57 - approved 2026-12-13 06:17 IST by captain (via firstmate) via relay: "Captain approves Python 3.11.5 as the minimum version for the framework. Continue on Codex."
 - S14:T2-13 S14:T2-13: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/evidence/pipecat-logging-disposition-051.md - sha256 db861a2669b7 - approved 2026-12-13 10:58 IST by captain (via firstmate) via relay: "worst case log this a known bug and move to the next lets not stop for this"
 - S14:astra-fix-round S14:astra-fix-round: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/docs/evidence/reviews/triage-astra-052.md - sha256 105de42b53a6 - approved 2026-12-13 14:18 IST by captain (via firstmate) via relay: "yes and i think it is switched to opus. | Firstmate inbox 053-054: run the proposed Astra correction round (B1-B8, I1-I8) in the triage order"
+- S17:semgrep Waiver: precheckin.toml - sha256 984fa7a8b4a0 - approved 2026-12-14 06:37 IST by captain (via Firstmate inbox 069) via relay: "lets go with your recommendation but if these are not critical i would like to get this into git so team can start looking at it and using it which will bring out more things"
 
 ## Made so far
 - S0 board: /Users/siva/stack-eval/firstmate/data/aifw-framework-sdlc/state/boards/S0.html - sha256 ac7657f87b81
@@ -109,13 +110,12 @@ Plan units:
 - A16: done (f8d0442)
 In flight:
 - none
-Git (at last save): branch fm/aifw-framework-sdlc; last commit 99f0594 Park after the round-C review and triage
+Git (at last save): branch fm/aifw-framework-sdlc; last commit 5ca2996 Keep one source's passages in each case that publishes it
 
 ## Versions seen
 brainstorming 7.0.0, grill-me sha-74147eb6, pstack 0.9.184, impeccable 4.8.0
 
 ## Recent history
-- 2026-12-13 21:09 IST unit A16 done f8d0442
 - 2026-12-13 21:09 IST parked by Claude Opus (worker): Claude five-hour window at 30% (resets 18:20Z); clean point after A14-A17 and part of A18
 - 2026-12-14 03:53 IST resumed (parked 2026-12-13 21:09 IST)
 - 2026-12-14 04:19 IST parked by Claude Opus (worker): Round C done except A19b; A19b and the round-C review wait for captain key aifw-datalab-conversion-handle
@@ -123,6 +123,7 @@ brainstorming 7.0.0, grill-me sha-74147eb6, pstack 0.9.184, impeccable 4.8.0
 - 2026-12-14 05:08 IST parked by Claude Opus (worker): Round C code complete at d1d7608; the independent review waits for key aifw-round-c-review-routing (Codex 6% weekly)
 - 2026-12-14 05:32 IST parked by Claude Opus (worker): Round C reviewed and triaged; the acceptance run waits for Firstmate direction; Claude five-hour window near its end
 - 2026-12-14 05:50 IST parked by Claude Opus (worker): Formal acceptance run done; stopped before S16 owner acceptance (key aifw-owner-acceptance)
+- 2026-12-14 06:37 IST approve S17:semgrep precheckin.toml by captain (via Firstmate inbox 069)
 
 ## Resume
 In this project, in any new session: invoke the skill with "resume".
