@@ -267,12 +267,17 @@ class Knowledge:
         )
 
 
+# A publication replaces the source's passages in its own case and its shared
+# passages; a shared publication replaces the source in every case. So one
+# source can serve several cases, and a move between shared and one case
+# leaves no copy where it was.
 _UNIT = """
 FROM langchain_pg_embedding e
 JOIN langchain_pg_collection c ON e.collection_id = c.uuid
 WHERE c.name = :collection
   AND e.cmetadata->>'product' = :product
   AND e.cmetadata->>'source_id' = :source
+  AND (:case = :shared OR e.cmetadata->>'case' IN (:case, :shared))
 """
 _LOCK = "SELECT pg_advisory_xact_lock(hashtextextended(:unit, 0))"
 # The generation hash covers every passage, so a complete active generation is
@@ -379,10 +384,15 @@ class PostgresIndex:
                 ensure_ascii=False,
             ).encode()
         ).hexdigest()
+        # One lock per source in the product: publications that can touch
+        # the same rows never run at once.
+        lock = json.dumps([self.collection, scope.product_id, source])
         unit = {
             "collection": self.collection,
             "product": scope.product_id,
             "source": source,
+            "case": case,
+            "shared": _SHARED,
         }
 
         def published(session) -> bool:
@@ -425,7 +435,7 @@ class PostgresIndex:
             for item, vector in zip(passages, vectors, strict=True)
         ]
         with self.store.session_maker() as session, session.begin():
-            session.execute(text(_LOCK), {"unit": json.dumps(list(unit.values()))})
+            session.execute(text(_LOCK), {"unit": lock})
             if published(session):
                 return
             session.execute(text(_RETIRE), unit)

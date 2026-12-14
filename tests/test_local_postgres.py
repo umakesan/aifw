@@ -570,6 +570,30 @@ class LocalPostgresTest(unittest.TestCase):
                 self.assertIsNone(failure.exception.__context__)
                 self.assertNoContentInCheckpoints((job_id,), STATEMENT_CONTENT)
 
+    def test_one_source_published_for_two_cases_keeps_both(self):
+        collection = "guide-" + uuid4().hex
+        model = IndexModel("synthetic-e5", "fixture-v1")
+        index = PostgresIndex(
+            _index_url(),
+            collection,
+            FixtureGuideEmbeddings(),
+            model,
+            embedding_length=3,
+        )
+        knowledge = Knowledge(index, model, guide_model(ENGLISH))
+        source = guide_sources()[0].source
+        cases = [Scope(product_id="doctornet", case_id=case) for case in ("a", "b")]
+        for scope in cases:
+            knowledge.add_source(
+                source,
+                ApprovedSource(approved_by="fixture-owner", shared=False),
+                scope,
+                FixtureGuideReader(),
+            )
+        for scope in cases:
+            hits = index.search(scope, "x", 10, data_class="knowledge")
+            self.assertEqual(len(hits), 1, scope.case_id)
+
     def test_republishing_retires_old_passages_and_visibility(self):
         collection = "guide-" + uuid4().hex
         knowledge = guide_knowledge(collection)
