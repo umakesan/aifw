@@ -2,6 +2,28 @@
 
 Shared AI capabilities that run inside a product's own Python service. Documents and Vision attach source quotes or regions to extracted fields. Knowledge answers from approved passages. Voice uses Pipecat and returns timed notes. Policy checks the configured service, endpoint, processing countries and retention before each outside send. The separate `aifw-langgraph` package runs long jobs in product-owned storage.
 
+## Architecture
+
+![How the parts connect](docs/architecture/system-overview.png)
+
+The product's service calls each part of aifw, and every outside send goes through one policy gate and one usage meter.
+
+![A sealed model call under the spending cap](docs/architecture/sealed-model-call.png)
+
+Each framework model call reserves its upper price first, runs out of sight of host tracers, and settles the real cost afterwards.
+
+![A statement read that keeps its source positions](docs/architecture/statement-read.png)
+
+A document job reads the file, lets a model pick cited locations, checks every value against its source, and saves once after review.
+
+![Publishing an approved guide](docs/architecture/guide-publication.png)
+
+Publishing a guide source embeds every passage, then replaces the older passages in one locked transaction.
+
+![A Voice call](docs/architecture/voice-call.png)
+
+A Voice call checks every route, reserves each paid service, talks in Live or step mode, and writes notes with call moments after the call.
+
 ## Local examples
 
 - Banking reads a synthetic digital statement with Docling, verifies its totals and opens a review. The kit uses local PostgreSQL to resume the job and save an approval once.
