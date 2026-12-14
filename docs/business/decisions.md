@@ -313,3 +313,11 @@ Append-only. A change adds a new entry that supersedes the old one.
 - Why: The tool outputs are results handed to the product's agent
 - Affects: UAT-14.1 trace check, by the U10 author only
 - Status: active
+
+## BD-040 - 2026-12-14 - Narrow the 2A Semgrep waiver to two inline suppressions
+- Decision: Firstmate narrowed the captain's 2A waiver: the check-wide Semgrep waiver leaves precheckin.toml, and two inline `nosemgrep` comments for rule python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text suppress only the `text(_CURRENT)` and `text(_RETIRE)` calls (each comment on the line before the call, so ruff format keeps it in place) in aifw/knowledge/__init__.py.
+- Options: keep the check-wide waiver; suppress only the two findings (chosen)
+- Decided by: Firstmate, within captain decision 2A (Firstmate inbox 069, key aifw-semgrep-waiver-scope) | precheckin.toml; aifw/knowledge/__init__.py
+- Why: The SQL is joined only from module constants (_UNIT); every value is a bound parameter. The check-wide waiver also hid any new Semgrep finding until 2027-03-14; the inline form keeps the Semgrep check blocking for new findings.
+- Affects: S17 pre-check-in Semgrep result
+- Status: active

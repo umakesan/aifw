@@ -397,7 +397,10 @@ class PostgresIndex:
 
         def published(session) -> bool:
             current, total = session.execute(
-                text(_CURRENT), {**unit, "generation": generation}
+                # SQL joined only from module constants (_UNIT); every value is a bound parameter.
+                # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
+                text(_CURRENT),
+                {**unit, "generation": generation},
             ).one()
             return current == total == len(passages)
 
@@ -438,6 +441,8 @@ class PostgresIndex:
             session.execute(text(_LOCK), {"unit": lock})
             if published(session):
                 return
+            # SQL joined only from module constants (_UNIT); every value is a bound parameter.
+            # nosemgrep: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
             session.execute(text(_RETIRE), unit)
             for row in rows:
                 session.execute(text(_INSERT), row)
