@@ -298,8 +298,9 @@ class PostgresIndex:
     """Use LangChain's pgvector connector with product and case filters.
 
     Publishing a source embeds every passage first, then, in one transaction
-    under a lock for that source in the product, replaces all earlier
-    passages with the complete new generation. Republishing the same
+    under a lock for that source in the product, replaces the earlier
+    passages in its case and the shared ones (every case for a shared
+    publication) with the complete new generation. Republishing the same
     generation changes nothing. Search sees active passages only. The collection
     keeps the embedding model and revision it was built with, and refuses
     any other before embedding a query.
