@@ -12,17 +12,17 @@ from langchain_core.messages import AIMessage
 from langchain_core.runnables import Runnable
 from pydantic import BaseModel, SecretStr, ValidationError
 
-from aifw.core.contracts import Box, Field, PageQuote, from_legacy, to_legacy
-from aifw.core.models import ModelRoute, ModelRouter, Selection
-from aifw.core.proofs import ProofReport, check_proofs
-from aifw.core.review import ReviewRule, review_mark
-from aifw.core.settings import load_installation
-from aifw.core.usage import UsageSink
-from aifw.documents import DocumentType, SourceRef, extract
-from aifw.documents.extraction import Candidates
-from aifw.extraction import Evidence, ExtractedField
-from aifw.policy import GuardedTransport, Policy, PolicyDenied
 from examples.replay import recorded, replay_router
+from quest_framework.core.contracts import Box, Field, PageQuote, from_legacy, to_legacy
+from quest_framework.core.models import ModelRoute, ModelRouter, Selection
+from quest_framework.core.proofs import ProofReport, check_proofs
+from quest_framework.core.review import ReviewRule, review_mark
+from quest_framework.core.settings import load_installation
+from quest_framework.core.usage import UsageSink
+from quest_framework.documents import DocumentType, SourceRef, extract
+from quest_framework.documents.extraction import Candidates
+from quest_framework.extraction import Evidence, ExtractedField
+from quest_framework.policy import GuardedTransport, Policy, PolicyDenied
 
 SETTINGS = Path(__file__).resolve().parents[1] / "examples" / "settings"
 KEYS = {
@@ -247,7 +247,7 @@ class FoundationTest(unittest.TestCase):
         )
 
     def test_a_wide_row_is_placed_and_an_unplaceable_row_has_one_step_budget(self):
-        from aifw.core import proofs
+        from quest_framework.core import proofs
 
         def row(cells: dict[str, str], quote: str) -> Field[Any]:
             return Field[Any](

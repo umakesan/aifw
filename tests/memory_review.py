@@ -7,7 +7,8 @@ from dataclasses import dataclass
 from hashlib import sha256
 from typing import Any, TypeVar
 
-from aifw_langgraph import (
+from pydantic import BaseModel
+from quest_framework_langgraph import (
     Decision,
     DecisionId,
     DraftRevision,
@@ -17,9 +18,8 @@ from aifw_langgraph import (
     SaveOnceKey,
     load_draft,
 )
-from pydantic import BaseModel
 
-from aifw.documents import Draft
+from quest_framework.documents import Draft
 
 F = TypeVar("F", bound=BaseModel)
 Entry = tuple[SaveOnceKey, Decision, Any]

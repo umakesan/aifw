@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 def main() -> None:
     root = Path(__file__).resolve().parents[1]
-    with TemporaryDirectory(prefix="aifw-wheels-") as output:
+    with TemporaryDirectory(prefix="quest_framework-wheels-") as output:
         for package in (root, root / "kit"):
             subprocess.run(
                 [

@@ -12,13 +12,6 @@ from uuid import uuid4
 
 import test_local_postgres as pg
 
-from aifw.core.contracts import Scope
-from aifw.core.usage import LimitReached, Price, UsageMeter
-from aifw.documents import extract
-from aifw.knowledge import Knowledge
-from aifw.tools import tools_for
-from aifw.vision import ScopedAssets, inspect
-from examples.volunteer_guide import ENGLISH, TAMIL, FixtureGuideReader, guide_model
 from examples.shop_invoice import (
     invoice_models,
     invoice_pdf,
@@ -26,16 +19,23 @@ from examples.shop_invoice import (
     invoice_reader,
     invoice_type,
 )
+from examples.volunteer_guide import ENGLISH, TAMIL, FixtureGuideReader, guide_model
+from quest_framework.core.contracts import Scope
+from quest_framework.core.usage import LimitReached, Price, UsageMeter
+from quest_framework.documents import extract
+from quest_framework.knowledge import Knowledge
+from quest_framework.tools import tools_for
+from quest_framework.vision import ScopedAssets, inspect
 
 
 @unittest.skipUnless(
-    os.environ.get("AIFW_TEST_PG_DSN"),
-    "Set AIFW_TEST_PG_DSN to the isolated synthetic Postgres database",
+    os.environ.get("QUEST_TEST_PG_DSN"),
+    "Set QUEST_TEST_PG_DSN to the isolated synthetic Postgres database",
 )
 @unittest.skipUnless(
     find_spec("psycopg")
     and find_spec("langchain_postgres")
-    and find_spec("aifw_langgraph"),
+    and find_spec("quest_framework_langgraph"),
     "Requires the usage, knowledge and LangGraph kit extras",
 )
 class Postgres(unittest.TestCase):
@@ -145,7 +145,7 @@ class Postgres(unittest.TestCase):
 
     def test_uat_12_1(self):
         """UAT-12.1 Given a statement waiting for a person, when the computer restarts and the person then approves twice, then the job carries on and the approved statement is saved exactly once."""
-        from aifw_langgraph import (
+        from quest_framework_langgraph import (
             PostgresReviewStore,
             checkpointer,
             dispatch_pending,
@@ -191,7 +191,7 @@ class Postgres(unittest.TestCase):
         with connect(pg.DSN) as db:
             self.assertEqual(
                 db.execute(
-                    "SELECT save_once_key, closing_amount FROM aifw_synthetic_ledger"
+                    "SELECT save_once_key, closing_amount FROM quest_framework_synthetic_ledger"
                 ).fetchall(),
                 [(decisions[0], 105000)],
             )
@@ -205,7 +205,7 @@ class Postgres(unittest.TestCase):
 
         from psycopg import connect
 
-        from aifw.usage_postgres import PostgresUsageSink
+        from quest_framework.usage_postgres import PostgresUsageSink
 
         sink = PostgresUsageSink(pg.DSN)
         sink.setup()
@@ -217,14 +217,14 @@ class Postgres(unittest.TestCase):
         import httpx
         from pydantic import SecretStr
 
-        from aifw.core.models import ModelRoute, ModelRouter, Selection
-        from aifw.documents import extract
         from examples.banking_statement import (
             statement_answer,
             statement_source,
             statement_type,
         )
         from examples.replay import replay_installation
+        from quest_framework.core.models import ModelRoute, ModelRouter, Selection
+        from quest_framework.documents import extract
 
         meter = UsageMeter(bank, sink, 100, {"replay": Price(0, 1000, 100)})
         route = ModelRoute(
@@ -271,7 +271,7 @@ class Postgres(unittest.TestCase):
         self.assertEqual(draft.data.closing, 105000)
         with connect(pg.DSN) as db:
             cost = db.execute(
-                "SELECT spend_paise, reserved_paise FROM aifw_usage_month WHERE product=%s AND month=%s",
+                "SELECT spend_paise, reserved_paise FROM quest_usage_month WHERE product=%s AND month=%s",
                 (bank, month),
             ).fetchall()
         self.assertEqual(cost, [(100, 0)])
@@ -280,7 +280,7 @@ class Postgres(unittest.TestCase):
         with connect(pg.DSN) as db:
             self.assertEqual(
                 db.execute(
-                    "SELECT cost_paise FROM aifw_usage_calls WHERE product=%s AND outcome='ok'",
+                    "SELECT cost_paise FROM quest_usage_calls WHERE product=%s AND outcome='ok'",
                     (bank,),
                 ).fetchall(),
                 [(100,)],

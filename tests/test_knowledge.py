@@ -7,10 +7,11 @@ from unittest.mock import Mock, patch
 import httpx
 from pydantic import SecretStr
 
-from aifw.core.contracts import Passage, Scope
-from aifw.core.models import ModelRoute
-from aifw.core.usage import LimitReached, Price, UsageMeter, reconcile
-from aifw.knowledge import (
+from examples.replay import replay_router
+from quest_framework.core.contracts import Passage, Scope
+from quest_framework.core.models import ModelRoute
+from quest_framework.core.usage import LimitReached, Price, UsageMeter, reconcile
+from quest_framework.knowledge import (
     Claim,
     IndexModel,
     Knowledge,
@@ -20,9 +21,8 @@ from aifw.knowledge import (
     SearchHit,
     SupportVerdict,
 )
-from aifw.knowledge.embeddings import RemoteEmbeddings
-from aifw.policy import DataRule, Policy, PolicyDenied, Route
-from examples.replay import replay_router
+from quest_framework.knowledge.embeddings import RemoteEmbeddings
+from quest_framework.policy import DataRule, Policy, PolicyDenied, Route
 
 CLOUDFLARE = "https://api.cloudflare.com/client/v4"
 ROUTE = ModelRoute(

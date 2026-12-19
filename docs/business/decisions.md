@@ -321,3 +321,5 @@ Append-only. A change adds a new entry that supersedes the old one.
 - Why: The SQL is joined only from module constants (_UNIT); every value is a bound parameter. The check-wide waiver also hid any new Semgrep finding until 2027-03-14; the inline form keeps the Semgrep check blocking for new findings.
 - Affects: S17 pre-check-in Semgrep result
 - Status: active
+
+AIFW became Quest Framework in 0.2.0.

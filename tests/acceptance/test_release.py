@@ -19,11 +19,11 @@ from unittest.mock import patch
 
 from zero_egress import zero_egress
 
-from aifw.documents import SourceRef
 from examples.banking_statement import statement_source
-from examples.volunteer_guide import ENGLISH, TAMIL
 from examples.shop_invoice import invoice_pdf, invoice_photo
 from examples.synthetic_pdf import synthetic_pdf
+from examples.volunteer_guide import ENGLISH, TAMIL
+from quest_framework.documents import SourceRef
 
 from . import records
 from .support import ROOT, digest
@@ -102,12 +102,12 @@ class Release(unittest.TestCase):
     def test_uat_1_1(self):
         """UAT-1.1 Given the first release, when a person lists the parts and their scenarios, then all six parts are present and each has a passing scenario."""
         components = {
-            "aifw.documents": ("5.1", "5.2"),
-            "aifw.vision": ("6.1", "12.2"),
-            "aifw.voice": ("7.1", "13.1"),
-            "aifw.knowledge": ("8.1", "8.2"),
-            "aifw.policy": ("9.1", "10.1"),
-            "aifw_langgraph": ("12.1",),
+            "quest_framework.documents": ("5.1", "5.2"),
+            "quest_framework.vision": ("6.1", "12.2"),
+            "quest_framework.voice": ("7.1", "13.1"),
+            "quest_framework.knowledge": ("8.1", "8.2"),
+            "quest_framework.policy": ("9.1", "10.1"),
+            "quest_framework_langgraph": ("12.1",),
         }
 
         missing = []
@@ -162,7 +162,7 @@ class Release(unittest.TestCase):
                 k: v
                 for k, v in os.environ.items()
                 if k in ("PATH", "TMPDIR", "LANG", "SYSTEMROOT")
-                or k.startswith("AIFW_")
+                or k.startswith("QUEST_")
             }
             env.update(
                 HOME=folder,
@@ -173,7 +173,7 @@ class Release(unittest.TestCase):
             )
             from .support import STATE
 
-            env["AIFW_SDLC_STATE"] = str(STATE)
+            env["QUEST_SDLC_STATE"] = str(STATE)
             statuses = {}
             for s in journeys:
                 result = subprocess.run(
@@ -281,7 +281,7 @@ class Release(unittest.TestCase):
                     unittest.case._AssertRaisesContext, "__exit__", record_error
                 )
             )
-            if os.getenv("AIFW_RUN_VOICE") == "1":
+            if os.getenv("QUEST_RUN_VOICE") == "1":
                 from loguru import logger
 
                 from . import phone
@@ -313,7 +313,7 @@ class Release(unittest.TestCase):
                 if run.run_type == "tool" and run.name in {"ask", "inspect", "extract"}:
                     continue
                 audit.inspect("trace", run.model_dump())
-            if os.getenv("AIFW_RUN_VOICE") == "1":
+            if os.getenv("QUEST_RUN_VOICE") == "1":
                 diagnostic = FunctionType(
                     (lambda: sink_logger.info("SYNTHETIC-PIPECAT-AFTER-CALL")).__code__,  # noqa: F821
                     {"__name__": "pipecat.synthetic", "sink_logger": logger},
@@ -330,8 +330,8 @@ class Release(unittest.TestCase):
         for stream in (
             "voice usage",
             "returned errors",
-            "aifw_usage_month",
-            "aifw_usage_calls",
+            "quest_usage_month",
+            "quest_usage_calls",
             "checkpoints",
             "checkpoint_blobs",
             "checkpoint_writes",

@@ -1,9 +1,9 @@
 ---
 name: verify
-description: Verify the aifw Python library and loopback API against synthetic document, Knowledge, Voice, policy and LangGraph fixtures.
+description: Verify the Quest Framework Python library and loopback API against synthetic document, Knowledge, Voice, policy and LangGraph fixtures.
 ---
 
-# Verify aifw
+# Verify Quest Framework
 
 ## Launch
 
@@ -11,7 +11,7 @@ Run from the repository root in the prepared Python 3.11.5+ environment. The lib
 
 ## Doctor
 
-Run `python -c 'import aifw; print(aifw.__file__)'` and confirm it points into this checkout. Confirm that the relevant optional dependency and the fixture prerequisite named in the feature map are present before claiming a result. Use only staged assets. Use an isolated synthetic pgvector database for PostgreSQL checks and a compatible Linux runner with `espeak-ng` for Voice.
+Run `python -c 'import quest_framework; print(quest_framework.__file__)'` and confirm it points into this checkout. Confirm that the relevant optional dependency and the fixture prerequisite named in the feature map are present before claiming a result. Use only staged assets. Use an isolated synthetic pgvector database for PostgreSQL checks and a compatible Linux runner with `espeak-ng` for Voice.
 
 ## Drive
 

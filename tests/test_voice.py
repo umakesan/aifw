@@ -9,12 +9,13 @@ from unittest.mock import patch
 
 from pydantic import SecretStr
 
-from aifw.core.contracts import CallMoment
-from aifw.core.models import ModelRouter
-from aifw.core.settings import load_installation
-from aifw.core.usage import LimitReached, Price, UsageMeter
-from aifw.policy import DataRule, Policy, PolicyDenied, Route
-from aifw.voice import (
+from examples.kannada_call import CALLER, note_models, plan
+from quest_framework.core.contracts import CallMoment
+from quest_framework.core.models import ModelRouter
+from quest_framework.core.settings import load_installation
+from quest_framework.core.usage import LimitReached, Price, UsageMeter
+from quest_framework.policy import DataRule, Policy, PolicyDenied, Route
+from quest_framework.voice import (
     CallRecord,
     PhoneLine,
     Turn,
@@ -22,8 +23,7 @@ from aifw.voice import (
     VoiceSettings,
     call_notes,
 )
-from aifw.voice.turns import TurnClock
-from examples.kannada_call import CALLER, note_models, plan
+from quest_framework.voice.turns import TurnClock
 
 PHONE = "wss://phone.invalid/stream"
 FRAME_MS = 20
@@ -130,7 +130,8 @@ def live_session(sink):
 
 def pipeline(run_call):
     return patch.dict(
-        sys.modules, {"aifw.voice.pipecat_pipeline": SimpleNamespace(run_call=run_call)}
+        sys.modules,
+        {"quest_framework.voice.pipecat_pipeline": SimpleNamespace(run_call=run_call)},
     )
 
 

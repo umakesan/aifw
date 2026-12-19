@@ -7,16 +7,12 @@ from importlib.util import find_spec
 
 from zero_egress import zero_egress
 
-from aifw.core.proofs import check_proofs
-from aifw.documents import extract
-from aifw.documents.readers import DatalabReader, DoclingReader
-from aifw.policy import DataRule, Policy, PolicyDenied
-from aifw.voice import VoiceSession, call_notes
 from examples.banking_statement import (
     statement_models,
     statement_source,
     statement_type,
 )
+from examples.kannada_call import CALLER, note_models, plan
 from examples.replay import replay_installation
 from examples.shop_invoice import (
     invoice_models,
@@ -24,17 +20,21 @@ from examples.shop_invoice import (
     invoice_reader,
     invoice_type,
 )
-from examples.kannada_call import CALLER, note_models, plan
+from quest_framework.core.proofs import check_proofs
+from quest_framework.documents import extract
+from quest_framework.documents.readers import DatalabReader, DoclingReader
+from quest_framework.policy import DataRule, Policy, PolicyDenied
+from quest_framework.voice import VoiceSession, call_notes
 
 from .support import ROOT, STATE
 
 PARTS = {
-    "Documents": ("aifw/documents/extraction.py", "extract"),
-    "Vision": ("aifw/vision/__init__.py", "inspect"),
-    "Voice": ("aifw/voice/__init__.py", "VoiceSession"),
-    "Knowledge": ("aifw/knowledge/__init__.py", "ask"),
-    "Policy": ("aifw/policy/__init__.py", "authorize"),
-    "Shared kit": ("kit/aifw_langgraph/__init__.py", "finalize_job"),
+    "Documents": ("quest_framework/documents/extraction.py", "extract"),
+    "Vision": ("quest_framework/vision/__init__.py", "inspect"),
+    "Voice": ("quest_framework/voice/__init__.py", "VoiceSession"),
+    "Knowledge": ("quest_framework/knowledge/__init__.py", "ask"),
+    "Policy": ("quest_framework/policy/__init__.py", "authorize"),
+    "Shared kit": ("kit/quest_framework_langgraph/__init__.py", "finalize_job"),
 }
 DESIGN = STATE / "docs/design/06-packaging-access-proof.md"
 
@@ -50,7 +50,7 @@ def table(section):
 
 def design_table(case, title):
     if not DESIGN.exists():
-        case.skipTest("Requires the approved SDLC design (AIFW_SDLC_STATE)")
+        case.skipTest("Requires the approved SDLC design (QUEST_SDLC_STATE)")
     rows = table(DESIGN.read_text().split(title, 1)[1])
     case.assertCountEqual([r[0] for r in rows if r[0] in PARTS], PARTS)
     return {row[0]: row[1:] for row in rows}
@@ -61,17 +61,29 @@ class Design(unittest.TestCase):
         """UAT-20.1 Given the technical design, when the captain reads the reuse table, then each of the six parts names the existing tool it reuses and the reason for any new code."""
         rows = design_table(self, "## Reuse or build (all six parts)")
         reuse = {
-            "Documents": ("Docling", "aifw/documents/readers.py", "from docling."),
-            "Vision": ("Pillow", "aifw/vision/__init__.py", "from PIL import"),
-            "Voice": ("Pipecat", "aifw/voice/pipecat_pipeline.py", "from pipecat."),
+            "Documents": (
+                "Docling",
+                "quest_framework/documents/readers.py",
+                "from docling.",
+            ),
+            "Vision": (
+                "Pillow",
+                "quest_framework/vision/__init__.py",
+                "from PIL import",
+            ),
+            "Voice": (
+                "Pipecat",
+                "quest_framework/voice/pipecat_pipeline.py",
+                "from pipecat.",
+            ),
             "Knowledge": (
                 "LangChain",
-                "aifw/knowledge/__init__.py",
+                "quest_framework/knowledge/__init__.py",
                 "from langchain_postgres import",
             ),
             "Shared kit": (
                 "LangGraph",
-                "kit/aifw_langgraph/__init__.py",
+                "kit/quest_framework_langgraph/__init__.py",
                 "from langgraph.",
             ),
         }
@@ -93,7 +105,7 @@ class Design(unittest.TestCase):
     def test_uat_23_1(self):
         """UAT-23.1 Given the technical design, when the captain reads the LangGraph table, then each of the six parts says where LangGraph is used and where it is not, with the reason."""
         rows = design_table(self, "## Where LangGraph is used (all six parts)")
-        durable = (ROOT / "kit/aifw_langgraph/__init__.py").read_text()
+        durable = (ROOT / "kit/quest_framework_langgraph/__init__.py").read_text()
         jobs = {
             "Documents": "document_job",
             "Vision": "document_job",
@@ -122,7 +134,8 @@ class Design(unittest.TestCase):
                     code = (ROOT / file).read_text()
                     self.assertIn(entry, code)
                     self.assertNotRegex(
-                        code, r"(?m)^\s*(?:from|import) (?:langgraph|aifw_langgraph)\b"
+                        code,
+                        r"(?m)^\s*(?:from|import) (?:langgraph|quest_framework_langgraph)\b",
                     )
         self.skipTest("Pending captain read of the six LangGraph rows")
 
@@ -164,10 +177,10 @@ class Design(unittest.TestCase):
             blocked.read(invoice_pdf())
         self.assertEqual(sends, [])
 
-        if os.getenv("AIFW_RUN_VOICE") != "1":
+        if os.getenv("QUEST_RUN_VOICE") != "1":
             self.skipTest("Requires the isolated Linux voice runner")
-        from aifw.core.models import ModelRouter
-        from aifw.voice import PhoneLine, VoiceSettings
+        from quest_framework.core.models import ModelRouter
+        from quest_framework.voice import PhoneLine, VoiceSettings
 
         from .phone import place_call
 
@@ -199,7 +212,7 @@ class Design(unittest.TestCase):
                 )
                 # Remove permission for one connector at a time. A real session
                 # must stop before attempting any socket or paid service.
-                from aifw.policy import Route
+                from quest_framework.policy import Route
 
                 addresses = {
                     name: Route(

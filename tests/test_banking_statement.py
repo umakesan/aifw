@@ -3,9 +3,6 @@ import unittest
 
 from pydantic import BaseModel
 
-from aifw.core.contracts import PageQuote
-from aifw.documents import DocumentExtractor, DocumentType, SourceRef, extract
-from aifw.extraction import Evidence, ExtractedField
 from examples.banking_statement import (
     STATEMENT_LINES,
     Transaction,
@@ -15,6 +12,14 @@ from examples.banking_statement import (
     statement_source,
     statement_type,
 )
+from quest_framework.core.contracts import PageQuote
+from quest_framework.documents import (
+    DocumentExtractor,
+    DocumentType,
+    SourceRef,
+    extract,
+)
+from quest_framework.extraction import Evidence, ExtractedField
 
 STATEMENT = "synthetic-banking-statement"
 

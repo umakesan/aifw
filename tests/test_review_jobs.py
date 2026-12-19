@@ -8,11 +8,6 @@ from importlib.util import find_spec
 from typing import Any
 from unittest.mock import patch
 
-from aifw.core.contracts import PageQuote
-from aifw.core.settings import load_installation
-from aifw.documents import DocumentType, Draft, SourceRef
-from aifw.documents.extraction import Candidates
-from aifw.voice import CallRecord, Turn
 from examples.banking_statement import (
     STATEMENT_LINES,
     Statement,
@@ -21,12 +16,19 @@ from examples.banking_statement import (
     statement_source,
     statement_type,
 )
-from examples.replay import SETTINGS
 from examples.kannada_call import CALLER, Feedback, note_models, plan
+from examples.replay import SETTINGS
+from quest_framework.core.contracts import PageQuote
+from quest_framework.core.settings import load_installation
+from quest_framework.documents import DocumentType, Draft, SourceRef
+from quest_framework.documents.extraction import Candidates
+from quest_framework.voice import CallRecord, Turn
 
-KIT = find_spec("aifw_langgraph") is not None
+KIT = find_spec("quest_framework_langgraph") is not None
 if KIT:
-    from aifw_langgraph import (
+    from langgraph.checkpoint.memory import InMemorySaver
+    from memory_review import Entry, MemoryReviewStore
+    from quest_framework_langgraph import (
         Decision,
         SaveOnceKey,
         call_notes_job,
@@ -35,8 +37,6 @@ if KIT:
         finalize_job,
         run_job,
     )
-    from langgraph.checkpoint.memory import InMemorySaver
-    from memory_review import Entry, MemoryReviewStore
 
 STATEMENT = Statement(
     opening=100000,
@@ -108,7 +108,7 @@ def _outage():
     raise RuntimeError("Synthetic model outage")
 
 
-@unittest.skipUnless(KIT, "Install aifw-langgraph for the review jobs")
+@unittest.skipUnless(KIT, "Install quest-framework-langgraph for the review jobs")
 class ReviewJobsTest(unittest.TestCase):
     def document_job(self, store, reader, models, saver, mode="all"):
         return document_job(
@@ -264,7 +264,7 @@ class ReviewJobsTest(unittest.TestCase):
     def test_a_source_changed_between_steps_is_refused_before_the_model(self):
         from dataclasses import replace
 
-        from aifw_langgraph import StepFailed
+        from quest_framework_langgraph import StepFailed
 
         from examples.replay import recorded
 
@@ -307,7 +307,7 @@ class ReviewJobsTest(unittest.TestCase):
     def test_a_source_changed_before_the_save_is_refused(self):
         from dataclasses import replace
 
-        from aifw_langgraph import StepFailed
+        from quest_framework_langgraph import StepFailed
 
         original = statement_source()
         changed = replace(original, payload=original.payload + b" ")
@@ -330,7 +330,7 @@ class ReviewJobsTest(unittest.TestCase):
     def test_a_draft_staged_for_an_older_read_is_not_saved(self):
         from dataclasses import replace
 
-        from aifw_langgraph import StepFailed
+        from quest_framework_langgraph import StepFailed
 
         original = statement_source()
         current = [original]
@@ -368,9 +368,9 @@ class ReviewJobsTest(unittest.TestCase):
         self.assertEqual(store.open_reviews(), [])
 
     def test_a_transient_reader_failure_is_retried_and_a_rejection_is_not(self):
-        from aifw_langgraph import StepFailed
+        from quest_framework_langgraph import StepFailed
 
-        from aifw.documents.readers import ReaderError
+        from quest_framework.documents.readers import ReaderError
 
         class FailsOnce(CountingReader):
             def __init__(self, transient: bool) -> None:

@@ -6,10 +6,10 @@ from pathlib import Path
 import httpx
 from pydantic import BaseModel
 
-from aifw.core.settings import Installation
-from aifw.documents import DocumentType, SourceRef
-from aifw.documents.extraction import Candidates
-from aifw.documents.readers import DatalabReader
+from quest_framework.core.settings import Installation
+from quest_framework.documents import DocumentType, SourceRef
+from quest_framework.documents.extraction import Candidates
+from quest_framework.documents.readers import DatalabReader
 from examples.replay import replay_installation, replay_router
 from examples.synthetic_pdf import synthetic_pdf
 

@@ -16,13 +16,13 @@ from langchain_core.messages import AIMessage
 from langchain_core.tracers.context import collect_runs
 from pydantic import BaseModel, SecretStr
 
-from aifw.core.contracts import Passage
-from aifw.core.failures import ModelOutputInvalid
-from aifw.core.models import ModelRoute, ModelRouter, Selection
-from aifw.documents.extraction import Candidates
-from aifw.knowledge import Claim, ModelSupportCheck
-from aifw.policy import PolicyDenied
 from examples.replay import replay_router
+from quest_framework.core.contracts import Passage
+from quest_framework.core.failures import ModelOutputInvalid
+from quest_framework.core.models import ModelRoute, ModelRouter, Selection
+from quest_framework.documents.extraction import Candidates
+from quest_framework.knowledge import Claim, ModelSupportCheck
+from quest_framework.policy import PolicyDenied
 
 MARKER = "SYNTHETIC-CUSTOMER-7731"
 
@@ -155,7 +155,7 @@ class PrepareTest(unittest.TestCase):
             ContextVar("synthetic_host_hook", default=None),
             True,
             HostHook,
-            "AIFW_SYNTHETIC_HOST_HOOK",
+            "QUEST_SYNTHETIC_HOST_HOOK",
         )
         self.addCleanup(_configure_hooks.pop)
         output = io.StringIO()
@@ -169,7 +169,7 @@ class PrepareTest(unittest.TestCase):
         )
         formatter = RunnableLambda(lambda text: [("user", text)])
         environment = {
-            "AIFW_SYNTHETIC_HOST_HOOK": "true",
+            "QUEST_SYNTHETIC_HOST_HOOK": "true",
             "LANGSMITH_TRACING": "true",
             "LANGSMITH_API_KEY": "synthetic-key",
             # A closed local port: no tracer can reach a real service.

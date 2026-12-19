@@ -3,11 +3,6 @@ from importlib.util import find_spec
 
 import httpx
 
-from aifw.core.contracts import ImageRegion, PageQuote, Scope
-from aifw.documents import extract
-from aifw.documents.readers import DatalabReader, ReaderError
-from aifw.policy import PolicyDenied
-from aifw.vision import ScopedAssets, inspect
 from examples.replay import replay_installation
 from examples.shop_invoice import (
     invoice_models,
@@ -16,6 +11,11 @@ from examples.shop_invoice import (
     invoice_reader,
     invoice_type,
 )
+from quest_framework.core.contracts import ImageRegion, PageQuote, Scope
+from quest_framework.documents import extract
+from quest_framework.documents.readers import DatalabReader, ReaderError
+from quest_framework.policy import PolicyDenied
+from quest_framework.vision import ScopedAssets, inspect
 
 
 class PrintedInvoiceTest(unittest.TestCase):
@@ -119,7 +119,7 @@ class PrintedInvoiceTest(unittest.TestCase):
         self.assertEqual(sent.count("POST"), 1)
 
     def test_a_rerun_polls_the_stored_conversion_and_never_resubmits(self):
-        from aifw.documents.readers import Conversion, conversion_key
+        from quest_framework.documents.readers import Conversion, conversion_key
 
         class MemoryConversions:
             def __init__(self) -> None:
@@ -219,7 +219,7 @@ class PrintedInvoiceTest(unittest.TestCase):
         with self.subTest("spending cap refuses before any send"):
             from unittest.mock import Mock
 
-            from aifw.core.usage import LimitReached
+            from quest_framework.core.usage import LimitReached
 
             conversions = MemoryConversions()
             capped, sent = reader(conversions, accepted)

@@ -17,7 +17,7 @@ Submit to `POST /documents/extract` and read `GET /jobs/{job_id}` through the ge
 Preconditions: Prepare the service extra, Node 24 and the locked Node dependencies for `clients/typescript`.
 
 - Start the fixture server with `python -m uvicorn examples.shop_invoice.http_service:app --host 127.0.0.1 --port 0`. Use the ephemeral port printed by this process.
-- Run `AIFW_TEST_HTTP_URL=http://127.0.0.1:PORT npm --prefix clients/typescript test` with that port. Capture the returned total and 404 for the other case.
+- Run `QUEST_TEST_HTTP_URL=http://127.0.0.1:PORT npm --prefix clients/typescript test` with that port. Capture the returned total and 404 for the other case.
 - Check the callback with `python scripts/prove.py --require-all --pattern test_access_examples.py`. The test verifies the original callback and refuses stale or modified bytes.
 
 ## Gotchas

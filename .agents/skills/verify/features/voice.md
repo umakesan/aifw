@@ -15,7 +15,7 @@ Use the Python Voice session entry point and note extractor with the made-up pho
 
 Preconditions: Use a compatible Linux runner with the Voice and service extras and `espeak-ng`.
 
-- Call and notes proof: `AIFW_RUN_VOICE=1 python scripts/prove.py --require-all --pattern 'test_voice*.py'`. Capture the separate Live and step results and the reported interruption timing.
+- Call and notes proof: `QUEST_RUN_VOICE=1 python scripts/prove.py --require-all --pattern 'test_voice*.py'`. Capture the separate Live and step results and the reported interruption timing.
 
 ## Gotchas
 

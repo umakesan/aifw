@@ -1,4 +1,4 @@
-# aifw verification map
+# Quest Framework verification map
 
 Work from the repository root in an environment with the extras required by the feature. All inputs are synthetic. Every run records its own result, including any skipped checks.
 
