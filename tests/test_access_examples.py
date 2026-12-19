@@ -5,12 +5,14 @@ from unittest.mock import patch
 import httpx
 from pydantic import SecretStr
 
-from aifw.policy import DataRule, Policy, Route
 from examples.purchase_order import run_example
+from quest_framework.policy import DataRule, Policy, Route
 
 
 class AccessExamplesTest(unittest.TestCase):
-    @unittest.skipUnless(find_spec("fastapi"), "Requires the aifw service extra")
+    @unittest.skipUnless(
+        find_spec("fastapi"), "Requires the quest_framework service extra"
+    )
     def test_generated_contract_and_scoped_job_access(self):
         from fastapi.testclient import TestClient
 
@@ -37,9 +39,15 @@ class AccessExamplesTest(unittest.TestCase):
             result["result"]["fields"]["total"]["proofs"][0]["quote"], "Total 840"
         )
 
-    @unittest.skipUnless(find_spec("fastapi"), "Requires the aifw service extra")
+    @unittest.skipUnless(
+        find_spec("fastapi"), "Requires the quest_framework service extra"
+    )
     def test_signed_callback_binds_the_timestamp_and_rejects_stale_delivery(self):
-        from aifw.service import JobResult, send_job_callback, verify_job_callback
+        from quest_framework.service import (
+            JobResult,
+            send_job_callback,
+            verify_job_callback,
+        )
 
         key = SecretStr("synthetic-callback-key")
         endpoint = "http://127.0.0.1:9000/callback"
@@ -67,14 +75,16 @@ class AccessExamplesTest(unittest.TestCase):
 
         result = JobResult(job_id="synthetic", status="complete")
         with (
-            patch("aifw.service.time", return_value=timestamp),
+            patch("quest_framework.service.time", return_value=timestamp),
             patch("httpx.HTTPTransport", return_value=httpx.MockTransport(receive)),
         ):
             send_job_callback(result, policy, "callback", key)
             (delivery,) = requests
             self.assertEqual(str(delivery.url), endpoint)
-            sent = delivery.headers["X-AIFW-Timestamp"]
-            signature = delivery.headers["X-AIFW-Signature"]
+            sent = delivery.headers["X-Quest-Timestamp"]
+            signature = delivery.headers["X-Quest-Signature"]
+            self.assertEqual(delivery.headers["X-AIFW-Timestamp"], sent)
+            self.assertEqual(delivery.headers["X-AIFW-Signature"], signature)
             self.assertEqual(sent, str(timestamp))
             self.assertEqual(JobResult.model_validate_json(delivery.content), result)
             self.assertTrue(verify_job_callback(delivery.content, sent, signature, key))
@@ -84,11 +94,11 @@ class AccessExamplesTest(unittest.TestCase):
                 )
             )
             self.assertFalse(verify_job_callback(b"{}", sent, signature, key))
-        with patch("aifw.service.time", return_value=timestamp + 301):
+        with patch("quest_framework.service.time", return_value=timestamp + 301):
             self.assertFalse(
                 verify_job_callback(delivery.content, sent, signature, key)
             )
-        with patch("aifw.service.time", return_value=timestamp - 31):
+        with patch("quest_framework.service.time", return_value=timestamp - 31):
             self.assertFalse(
                 verify_job_callback(delivery.content, sent, signature, key)
             )

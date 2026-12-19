@@ -26,8 +26,8 @@ resolution-markers = [
 
 [manifest]
 members = [
-    "aifw",
-    "aifw-langgraph",
+    "quest-framework",
+    "quest-framework-langgraph",
 ]
 
 [[package]]
@@ -47,98 +47,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/62/dd/14c28a3918ae4d3e40d87e2edcb8737731e52c57f28f0980bb780f50dad6/accelerate-1.16.0.tar.gz", hash = "sha256:43c446b9affb145220946a63fe32e14e968fcfca645d25b5f1f3fdbc375657ae", size = 424969 }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/29/8e/d77aa769cf76472ede10e73e5c27ed22587ff12091fdd7408bc390f41af7/accelerate-1.16.0-py3-none-any.whl", hash = "sha256:180885b6d7b05a19dc2dd6f722c5ce930f615e81e9e5f79d3ca910ddb9e6859e", size = 389390 },
-]
-
-[[package]]
-name = "aifw"
-version = "0.1.0"
-source = { editable = "." }
-dependencies = [
-    { name = "httpx" },
-    { name = "langchain-core" },
-    { name = "pydantic" },
-]
-
-[package.optional-dependencies]
-cloudflare = [
-    { name = "langchain-cloudflare" },
-]
-dev = [
-    { name = "build" },
-    { name = "mypy" },
-    { name = "ruff" },
-    { name = "setuptools" },
-]
-documents = [
-    { name = "docling" },
-    { name = "pillow" },
-    { name = "soupsieve" },
-]
-knowledge = [
-    { name = "langchain-postgres" },
-    { name = "langchain-text-splitters" },
-    { name = "sentence-transformers" },
-]
-providers = [
-    { name = "langchain-anthropic" },
-    { name = "langchain-google-genai" },
-    { name = "langchain-ollama" },
-    { name = "langchain-openai" },
-]
-service = [
-    { name = "fastapi" },
-    { name = "uvicorn" },
-]
-usage = [
-    { name = "psycopg", extra = ["binary"] },
-]
-voice = [
-    { name = "pipecat-ai", extra = ["openai", "sarvam", "websocket"] },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "build", marker = "extra == 'dev'", specifier = ">=1,<2" },
-    { name = "docling", marker = "extra == 'documents'", specifier = "==2.158.0" },
-    { name = "fastapi", marker = "extra == 'service'", specifier = "==0.168.0" },
-    { name = "httpx", specifier = ">=0.28,<1" },
-    { name = "langchain-anthropic", marker = "extra == 'providers'", specifier = "==1.9.1" },
-    { name = "langchain-cloudflare", marker = "extra == 'cloudflare'", specifier = "==0.4.4" },
-    { name = "langchain-core", specifier = ">=1.9,<2" },
-    { name = "langchain-google-genai", marker = "extra == 'providers'", specifier = "==4.6.0" },
-    { name = "langchain-ollama", marker = "extra == 'providers'", specifier = "==1.2.0" },
-    { name = "langchain-openai", marker = "extra == 'providers'", specifier = "==1.8.9" },
-    { name = "langchain-postgres", marker = "extra == 'knowledge'", specifier = ">=0.0.19,<0.1" },
-    { name = "langchain-text-splitters", marker = "extra == 'knowledge'", specifier = ">=1.2,<2" },
-    { name = "mypy", marker = "extra == 'dev'", specifier = ">=2,<3" },
-    { name = "pillow", marker = "extra == 'documents'", specifier = ">=11.1,<14" },
-    { name = "pipecat-ai", extras = ["openai", "sarvam", "silero", "websocket"], marker = "extra == 'voice'", specifier = "==1.18.0" },
-    { name = "psycopg", extras = ["binary"], marker = "extra == 'usage'", specifier = ">=3.3.10,<4" },
-    { name = "pydantic", specifier = ">=2.14,<3" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.17,<1" },
-    { name = "sentence-transformers", marker = "extra == 'knowledge'", specifier = "==6.3.0" },
-    { name = "setuptools", marker = "extra == 'dev'", specifier = ">=61" },
-    { name = "soupsieve", marker = "extra == 'documents'", specifier = ">=4.0" },
-    { name = "uvicorn", marker = "extra == 'service'", specifier = ">=0.56,<1" },
-]
-
-[[package]]
-name = "aifw-langgraph"
-version = "0.1.0"
-source = { editable = "kit" }
-dependencies = [
-    { name = "aifw" },
-    { name = "langgraph" },
-    { name = "langgraph-checkpoint-postgres" },
-    { name = "psycopg", extra = ["binary", "pool"] },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "aifw", editable = "." },
-    { name = "langgraph", specifier = "==1.3.3" },
-    { name = "langgraph-checkpoint-postgres", specifier = "==3.3.0" },
-    { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.3.10,<4" },
 ]
 
 [[package]]
@@ -4570,6 +4478,98 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/bb/85/62d54e223b4bc89ff85f087a5ce2648e5d929d3214d64613dbae17d5e045/pyyaml-6.0.4-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:a65339c24f2fb8d4419e06ceec1bda98bdcff727b3b533a81d5af6bb2dd34520", size = 845763 },
     { url = "https://files.pythonhosted.org/packages/eb/40/6bd9090368664be984a83fd7fe64f8e044b067a52449679c309706e3199d/pyyaml-6.0.4-cp315-cp315t-win_amd64.whl", hash = "sha256:a3cc63af3d639d1609143711837b926183418260aae89ed95193c07b25b99d33", size = 163170 },
     { url = "https://files.pythonhosted.org/packages/0d/22/468d36762a0c650cf2295052998eb1d419053335ea9ff48a043f5ae4d578/pyyaml-6.0.4-cp315-cp315t-win_arm64.whl", hash = "sha256:d276f23e2371deb5ee68dd252cc9c2402b806b54d8d2cc7efbb6c34c3a78d886", size = 156942 },
+]
+
+[[package]]
+name = "quest-framework"
+version = "0.2.0"
+source = { editable = "." }
+dependencies = [
+    { name = "httpx" },
+    { name = "langchain-core" },
+    { name = "pydantic" },
+]
+
+[package.optional-dependencies]
+cloudflare = [
+    { name = "langchain-cloudflare" },
+]
+dev = [
+    { name = "build" },
+    { name = "mypy" },
+    { name = "ruff" },
+    { name = "setuptools" },
+]
+documents = [
+    { name = "docling" },
+    { name = "pillow" },
+    { name = "soupsieve" },
+]
+knowledge = [
+    { name = "langchain-postgres" },
+    { name = "langchain-text-splitters" },
+    { name = "sentence-transformers" },
+]
+providers = [
+    { name = "langchain-anthropic" },
+    { name = "langchain-google-genai" },
+    { name = "langchain-ollama" },
+    { name = "langchain-openai" },
+]
+service = [
+    { name = "fastapi" },
+    { name = "uvicorn" },
+]
+usage = [
+    { name = "psycopg", extra = ["binary"] },
+]
+voice = [
+    { name = "pipecat-ai", extra = ["openai", "sarvam", "websocket"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "build", marker = "extra == 'dev'", specifier = ">=1,<2" },
+    { name = "docling", marker = "extra == 'documents'", specifier = "==2.158.0" },
+    { name = "fastapi", marker = "extra == 'service'", specifier = "==0.168.0" },
+    { name = "httpx", specifier = ">=0.28,<1" },
+    { name = "langchain-anthropic", marker = "extra == 'providers'", specifier = "==1.9.1" },
+    { name = "langchain-cloudflare", marker = "extra == 'cloudflare'", specifier = "==0.4.4" },
+    { name = "langchain-core", specifier = ">=1.9,<2" },
+    { name = "langchain-google-genai", marker = "extra == 'providers'", specifier = "==4.6.0" },
+    { name = "langchain-ollama", marker = "extra == 'providers'", specifier = "==1.2.0" },
+    { name = "langchain-openai", marker = "extra == 'providers'", specifier = "==1.8.9" },
+    { name = "langchain-postgres", marker = "extra == 'knowledge'", specifier = ">=0.0.19,<0.1" },
+    { name = "langchain-text-splitters", marker = "extra == 'knowledge'", specifier = ">=1.2,<2" },
+    { name = "mypy", marker = "extra == 'dev'", specifier = ">=2,<3" },
+    { name = "pillow", marker = "extra == 'documents'", specifier = ">=11.1,<14" },
+    { name = "pipecat-ai", extras = ["openai", "sarvam", "silero", "websocket"], marker = "extra == 'voice'", specifier = "==1.18.0" },
+    { name = "psycopg", extras = ["binary"], marker = "extra == 'usage'", specifier = ">=3.3.10,<4" },
+    { name = "pydantic", specifier = ">=2.14,<3" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.17,<1" },
+    { name = "sentence-transformers", marker = "extra == 'knowledge'", specifier = "==6.3.0" },
+    { name = "setuptools", marker = "extra == 'dev'", specifier = ">=61" },
+    { name = "soupsieve", marker = "extra == 'documents'", specifier = ">=4.0" },
+    { name = "uvicorn", marker = "extra == 'service'", specifier = ">=0.56,<1" },
+]
+
+[[package]]
+name = "quest-framework-langgraph"
+version = "0.2.0"
+source = { editable = "kit" }
+dependencies = [
+    { name = "langgraph" },
+    { name = "langgraph-checkpoint-postgres" },
+    { name = "psycopg", extra = ["binary", "pool"] },
+    { name = "quest-framework" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "langgraph", specifier = "==1.3.3" },
+    { name = "langgraph-checkpoint-postgres", specifier = "==3.3.0" },
+    { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.3.10,<4" },
+    { name = "quest-framework", editable = "." },
 ]
 
 [[package]]

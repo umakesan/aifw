@@ -6,11 +6,6 @@ from math import fsum
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from aifw.core.contracts import Scope
-from aifw.core.settings import Installation, load_installation
-from aifw.documents.readers import DoclingReader
-from aifw.vision import ScopedAssets, clean_image, inspect
-from examples.volunteer_guide import ENGLISH, TAMIL
 from examples.replay import SETTINGS
 from examples.shop_invoice import (
     invoice_models,
@@ -18,10 +13,15 @@ from examples.shop_invoice import (
     invoice_reader,
     invoice_type,
 )
+from examples.volunteer_guide import ENGLISH, TAMIL
+from quest_framework.core.contracts import Scope
+from quest_framework.core.settings import Installation, load_installation
+from quest_framework.documents.readers import DoclingReader
+from quest_framework.vision import ScopedAssets, clean_image, inspect
 
-DOCLING_ASSETS = os.getenv("AIFW_DOCLING_ASSETS")
-E5_ASSETS = os.getenv("AIFW_E5_MODEL_DIR")
-E5_REVISION = os.getenv("AIFW_E5_REVISION")
+DOCLING_ASSETS = os.getenv("QUEST_DOCLING_ASSETS")
+E5_ASSETS = os.getenv("QUEST_E5_MODEL_DIR")
+E5_REVISION = os.getenv("QUEST_E5_REVISION")
 
 
 def shop_invoice(reader: str) -> Installation:
@@ -36,9 +36,9 @@ def shop_invoice(reader: str) -> Installation:
 class StagedModelsTest(unittest.TestCase):
     @unittest.skipUnless(DOCLING_ASSETS, "Stage the Docling OCR and layout weights")
     def test_reader_setting_switches_on_the_same_printed_photo(self):
-        from aifw.documents import SourceRef
-        from aifw.documents.extraction import Candidates
         from examples.replay import replay_router
+        from quest_framework.documents import SourceRef
+        from quest_framework.documents.extraction import Candidates
 
         photo = invoice_photo("en")
         scope = Scope(product_id="shop_invoice", case_id="synthetic-invoice-case")
@@ -91,7 +91,7 @@ class StagedModelsTest(unittest.TestCase):
         E5_ASSETS and E5_REVISION, "Stage the pinned multilingual E5 model"
     )
     def test_local_embeddings_rank_approved_guide_passages(self):
-        from aifw.knowledge.embeddings import LocalE5Embeddings
+        from quest_framework.knowledge.embeddings import LocalE5Embeddings
 
         embeddings = LocalE5Embeddings(Path(E5_ASSETS), E5_REVISION)
         unrelated = "The canteen closes at three in the afternoon."

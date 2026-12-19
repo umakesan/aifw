@@ -2,9 +2,9 @@
 
 from langchain_core.embeddings import Embeddings
 
-from aifw.core.contracts import PageQuote
-from aifw.documents import SourceRef
-from aifw.knowledge import ProposedAnswer, SupportVerdict
+from quest_framework.core.contracts import PageQuote
+from quest_framework.documents import SourceRef
+from quest_framework.knowledge import ProposedAnswer, SupportVerdict
 from examples.replay import replay_router
 
 ENGLISH = "To add a case update, open the case and choose Add update."

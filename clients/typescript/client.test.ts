@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import createClient from "openapi-fetch";
 import type { paths } from "./schema.d.ts";
 
-const baseUrl = process.env.AIFW_TEST_HTTP_URL;
-assert(baseUrl, "Set AIFW_TEST_HTTP_URL to the loopback synthetic service");
+const baseUrl = process.env.QUEST_TEST_HTTP_URL;
+assert(baseUrl, "Set QUEST_TEST_HTTP_URL to the loopback synthetic service");
 const endpoint = new URL(baseUrl);
 assert.equal(endpoint.hostname, "127.0.0.1");
 assert.equal(endpoint.protocol, "http:");

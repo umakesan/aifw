@@ -127,3 +127,5 @@ brainstorming 7.0.0, grill-me sha-74147eb6, pstack 0.9.184, impeccable 4.8.0
 
 ## Resume
 In this project, in any new session: invoke the skill with "resume".
+
+AIFW became Quest Framework in 0.2.0.

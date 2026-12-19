@@ -41,7 +41,7 @@ def _encode(audio: bytes) -> str:
 
 
 @unittest.skipUnless(
-    os.getenv("AIFW_RUN_VOICE") == "1", "Requires the isolated Linux voice runner"
+    os.getenv("QUEST_RUN_VOICE") == "1", "Requires the isolated Linux voice runner"
 )
 class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
     async def _run(self, mode: str, *, cut_off: bool = False):
@@ -55,10 +55,10 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
         from test_voice import RecordingSink
         from websockets.asyncio.client import connect
 
-        from aifw.core.models import ModelRoute, ModelRouter, Selection
-        from aifw.core.usage import Price, UsageMeter
-        from aifw.policy import DataRule, Policy, Route
-        from aifw.voice import PhoneLine, VoiceSession, VoiceSettings
+        from quest_framework.core.models import ModelRoute, ModelRouter, Selection
+        from quest_framework.core.usage import Price, UsageMeter
+        from quest_framework.policy import DataRule, Policy, Route
+        from quest_framework.voice import PhoneLine, VoiceSession, VoiceSettings
 
         app = FastAPI()
         listen = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -396,10 +396,10 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
     def test_step_services_use_the_settings_file_models(self):
         from test_voice import step_voice
 
-        from aifw.core.models import ModelRoute, ModelRouter, Selection
-        from aifw.policy import DataRule, Policy, Route
-        from aifw.voice import PhoneLine, VoiceSession
-        from aifw.voice.pipecat_pipeline import _step
+        from quest_framework.core.models import ModelRoute, ModelRouter, Selection
+        from quest_framework.policy import DataRule, Policy, Route
+        from quest_framework.voice import PhoneLine, VoiceSession
+        from quest_framework.voice.pipecat_pipeline import _step
 
         endpoints = {
             "sarvam-stt": "ws://127.0.0.1:9/stt",
@@ -435,7 +435,7 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
     def test_pipecat_logs_return_when_the_last_call_ends(self):
         from loguru import logger
 
-        from aifw.voice.pipecat_pipeline import _QUIET
+        from quest_framework.voice.pipecat_pipeline import _QUIET
 
         records: list[str] = []
         sink = logger.add(records.append, level="DEBUG", filter="pipecat")
@@ -463,7 +463,7 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
         from pipecat.pipeline.worker import PipelineWorker
         from pipecat.processors.frame_processor import FrameProcessor
 
-        from aifw.voice.pipecat_pipeline import drive_call
+        from quest_framework.voice.pipecat_pipeline import drive_call
 
         class FailsOnStart(FrameProcessor):
             async def process_frame(self, frame, direction):
@@ -484,7 +484,7 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
         from pipecat.pipeline.worker import PipelineWorker
         from pipecat.processors.frame_processor import FrameProcessor
 
-        from aifw.voice.pipecat_pipeline import drive_call
+        from quest_framework.voice.pipecat_pipeline import drive_call
 
         class HoldsStart(FrameProcessor):
             async def process_frame(self, frame, direction):
@@ -517,11 +517,11 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
         from pydantic import SecretStr
         from websockets.asyncio.server import serve
 
-        from aifw.core.models import ModelRouter
-        from aifw.policy import DataRule, Policy, Route
-        from aifw.voice import PhoneLine, VoiceSession, VoiceSettings
-        from aifw.voice.pipecat_pipeline import _live, drive_call
-        from aifw.voice.turns import TurnClock
+        from quest_framework.core.models import ModelRouter
+        from quest_framework.policy import DataRule, Policy, Route
+        from quest_framework.voice import PhoneLine, VoiceSession, VoiceSettings
+        from quest_framework.voice.pipecat_pipeline import _live, drive_call
+        from quest_framework.voice.turns import TurnClock
 
         sent = asyncio.Event()
 
@@ -613,10 +613,15 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
 
         from pydantic import SecretStr
 
-        from aifw.core.models import ModelRouter
-        from aifw.core.usage import CallUsage, Price
-        from aifw.policy import DataRule, Policy, Route
-        from aifw.voice import PhoneLine, VoiceSession, VoiceSettings, pipecat_pipeline
+        from quest_framework.core.models import ModelRouter
+        from quest_framework.core.usage import CallUsage, Price
+        from quest_framework.policy import DataRule, Policy, Route
+        from quest_framework.voice import (
+            PhoneLine,
+            VoiceSession,
+            VoiceSettings,
+            pipecat_pipeline,
+        )
 
         route = Route(
             service="realtime",
@@ -665,8 +670,11 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
         from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams
         from starlette.websockets import WebSocketState
 
-        from aifw.voice.pipecat_pipeline import _CheckedSocket, _PhoneTransport
-        from aifw.voice.turns import TurnClock
+        from quest_framework.voice.pipecat_pipeline import (
+            _CheckedSocket,
+            _PhoneTransport,
+        )
+        from quest_framework.voice.turns import TurnClock
 
         class Payload(FrameSerializer):
             def __init__(self, payload):
@@ -713,8 +721,8 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
     async def test_each_service_may_be_billed_once_its_own_socket_opens(self):
         from websockets.asyncio.server import serve
 
-        from aifw.core.usage import CallUsage
-        from aifw.voice.pipecat_pipeline import _provider_socket
+        from quest_framework.core.usage import CallUsage
+        from quest_framework.voice.pipecat_pipeline import _provider_socket
 
         async def provider(ws):
             await ws.wait_closed()

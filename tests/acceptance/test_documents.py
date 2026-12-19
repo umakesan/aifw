@@ -11,12 +11,6 @@ from tempfile import TemporaryDirectory
 
 from langchain_core.messages import AIMessage
 
-from aifw.core.contracts import ImageRegion, Scope
-from aifw.core.settings import load_installation
-from aifw.documents import extract
-from aifw.documents.extraction import Candidates
-from aifw.documents.readers import DoclingReader
-from aifw.vision import ScopedAssets, inspect
 from examples.banking_statement import (
     statement_models,
     statement_source,
@@ -30,6 +24,12 @@ from examples.shop_invoice import (
     invoice_reader,
     invoice_type,
 )
+from quest_framework.core.contracts import ImageRegion, Scope
+from quest_framework.core.settings import load_installation
+from quest_framework.documents import extract
+from quest_framework.documents.extraction import Candidates
+from quest_framework.documents.readers import DoclingReader
+from quest_framework.vision import ScopedAssets, inspect
 
 from .support import ROOT, STATE, framework_files
 
@@ -295,7 +295,7 @@ model = "synthetic-claude"
         )
 
     @unittest.skipUnless(
-        os.environ.get("AIFW_DOCLING_ASSETS"),
+        os.environ.get("QUEST_DOCLING_ASSETS"),
         "Stage the Docling OCR and layout weights",
     )
     def test_uat_25_2(self):
@@ -315,7 +315,7 @@ model = "synthetic-claude"
                     readers = {
                         "datalab": datalab,
                         "docling": DoclingReader(
-                            artifacts_path=Path(os.environ["AIFW_DOCLING_ASSETS"])
+                            artifacts_path=Path(os.environ["QUEST_DOCLING_ASSETS"])
                         ),
                     }
 

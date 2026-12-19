@@ -1,5 +1,5 @@
 {
-  "name": "aifw-local-client-example",
+  "name": "quest-framework-local-client-example",
   "private": true,
   "type": "module",
   "scripts": {

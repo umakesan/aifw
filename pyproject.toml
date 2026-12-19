@@ -3,8 +3,8 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "aifw"
-version = "0.1.0"
+name = "quest-framework"
+version = "0.2.0"
 description = "Typed, evidence-backed capabilities for product-owned AI workflows"
 requires-python = ">=3.11.5"
 dependencies = [
@@ -33,10 +33,10 @@ usage = ["psycopg[binary]>=3.3.10,<4"]
 dev = ["build>=1,<2", "mypy>=2,<3", "ruff>=0.17,<1", "setuptools>=61"]
 
 [tool.setuptools.packages.find]
-include = ["aifw", "aifw.*"]
+include = ["quest_framework", "quest_framework.*", "aifw", "aifw.*"]
 
 [tool.setuptools.package-data]
-aifw = ["py.typed"]
+quest_framework = ["py.typed"]
 
 [tool.uv.workspace]
 members = ["kit"]

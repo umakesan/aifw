@@ -5,9 +5,9 @@ from uuid import uuid4
 
 from fastapi import HTTPException, Request
 
-from aifw.core.contracts import Scope
-from aifw.documents import extract
-from aifw.service import ExtractionRequest, JobResult, create_service
+from quest_framework.core.contracts import Scope
+from quest_framework.documents import extract
+from quest_framework.service import ExtractionRequest, JobResult, create_service
 from examples.shop_invoice import (
     invoice_models,
     invoice_pdf,

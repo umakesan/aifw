@@ -11,12 +11,6 @@ from unittest.mock import patch
 from urllib.parse import parse_qsl, urlencode
 from uuid import uuid4
 
-from aifw.core.contracts import PageQuote, Scope
-from aifw.documents import Draft, SourceRef, extract
-from aifw.knowledge import ApprovedSource, IndexModel, Knowledge, PostgresIndex
-from aifw.tools import tools_for
-from aifw.vision import ScopedAssets, inspect
-from aifw.voice import CallRecord, Turn
 from examples.banking_statement import (
     STATEMENT_LINES,
     Statement,
@@ -24,6 +18,7 @@ from examples.banking_statement import (
     statement_source,
     statement_type,
 )
+from examples.kannada_call import CALLER, Feedback, note_models, plan
 from examples.volunteer_guide import (
     ENGLISH,
     OTHER_CASE,
@@ -32,9 +27,19 @@ from examples.volunteer_guide import (
     FixtureGuideReader,
     guide_model,
 )
-from examples.kannada_call import CALLER, Feedback, note_models, plan
+from quest_framework.core.contracts import PageQuote, Scope
+from quest_framework.documents import Draft, SourceRef, extract
+from quest_framework.knowledge import (
+    ApprovedSource,
+    IndexModel,
+    Knowledge,
+    PostgresIndex,
+)
+from quest_framework.tools import tools_for
+from quest_framework.vision import ScopedAssets, inspect
+from quest_framework.voice import CallRecord, Turn
 
-DSN = os.environ.get("AIFW_TEST_PG_DSN")
+DSN = os.environ.get("QUEST_TEST_PG_DSN")
 CRASHES = Path(__file__).with_name("review_crashes.py")
 GUIDE_SCOPE = Scope(product_id="volunteer-guide", case_id="own")
 STATEMENT_CONTENT = (
@@ -76,7 +81,7 @@ def logged(log: Path) -> list[str]:
 
 
 def statement_job(store, reader, saver, models=None, mode="all"):
-    from aifw_langgraph import document_job
+    from quest_framework_langgraph import document_job
 
     return document_job(
         lambda job_id: statement_source(),
@@ -96,13 +101,13 @@ class SyntheticLedger:
 
     def finalize(self, tx, draft: Draft[Statement], decision, key) -> None:
         tx.execute("""
-            CREATE TABLE IF NOT EXISTS aifw_synthetic_ledger (
+            CREATE TABLE IF NOT EXISTS quest_framework_synthetic_ledger (
                 save_once_key text PRIMARY KEY, closing_amount integer NOT NULL
             )
             """)
         if decision == "approve" and draft.data is not None:
             tx.execute(
-                "INSERT INTO aifw_synthetic_ledger VALUES (%s, %s)",
+                "INSERT INTO quest_framework_synthetic_ledger VALUES (%s, %s)",
                 (key, draft.data.closing),
             )
 
@@ -114,13 +119,13 @@ class SyntheticNotes:
 
     def finalize(self, tx, draft: Draft[Feedback], decision, key) -> None:
         tx.execute("""
-            CREATE TABLE IF NOT EXISTS aifw_synthetic_notes (
+            CREATE TABLE IF NOT EXISTS quest_framework_synthetic_notes (
                 save_once_key text PRIMARY KEY, teacher text NOT NULL
             )
             """)
         if decision == "approve" and draft.data is not None:
             tx.execute(
-                "INSERT INTO aifw_synthetic_notes VALUES (%s, %s)",
+                "INSERT INTO quest_framework_synthetic_notes VALUES (%s, %s)",
                 (key, draft.data.teacher),
             )
 
@@ -131,8 +136,8 @@ def decisions_for(job_id: str) -> list[tuple[str, str, str]]:
     with connect(DSN) as db:
         return db.execute(
             """
-            SELECT decision_id, outcome, reviewer FROM aifw_product_decisions
-            JOIN aifw_product_drafts USING (review_id) WHERE job_id = %s
+            SELECT decision_id, outcome, reviewer FROM quest_product_decisions
+            JOIN quest_product_drafts USING (review_id) WHERE job_id = %s
             """,
             (job_id,),
         ).fetchall()
@@ -156,7 +161,7 @@ def guide_knowledge(collection: str) -> Knowledge:
 
 
 def guide_sources():
-    from aifw_langgraph import IndexSource
+    from quest_framework_langgraph import IndexSource
 
     approval = ApprovedSource(approved_by="fixture-owner", shared=True)
     return [
@@ -197,12 +202,12 @@ def _bytes(value) -> bytes:
 
 
 @unittest.skipUnless(
-    DSN, "Set AIFW_TEST_PG_DSN to the isolated synthetic Postgres database"
+    DSN, "Set QUEST_TEST_PG_DSN to the isolated synthetic Postgres database"
 )
 @unittest.skipUnless(
     find_spec("psycopg")
     and find_spec("langchain_postgres")
-    and find_spec("aifw_langgraph"),
+    and find_spec("quest_framework_langgraph"),
     "Requires the usage, knowledge and LangGraph kit extras",
 )
 class LocalPostgresTest(unittest.TestCase):
@@ -226,7 +231,50 @@ class LocalPostgresTest(unittest.TestCase):
         query["options"] = f"{query.get('options', '')} {setting}".strip()
         scoped = f"{target}?{urlencode(query)}"
         self.enterContext(patch(f"{__name__}.DSN", scoped))
-        self.enterContext(patch.dict(os.environ, {"AIFW_TEST_PG_DSN": scoped}))
+        self.enterContext(patch.dict(os.environ, {"QUEST_TEST_PG_DSN": scoped}))
+
+    def test_rename_guard_preserves_legacy_tables(self):
+        """The approved migration refuses to create empty tables beside old ones."""
+        from psycopg import connect
+        from quest_framework_langgraph import PostgresReviewStore
+
+        from quest_framework.usage_postgres import PostgresUsageSink
+
+        groups = (
+            (PostgresUsageSink(DSN), ("usage_month", "usage_calls")),
+            (
+                PostgresReviewStore(DSN),
+                (
+                    "product_drafts",
+                    "product_decisions",
+                    "product_outbox",
+                    "product_finalized",
+                    "product_conversions",
+                    "product_staging",
+                ),
+            ),
+        )
+        with connect(DSN) as db:
+            for _, suffixes in groups:
+                for suffix in suffixes:
+                    db.execute(f"CREATE TABLE aifw_{suffix} (id text)")
+        for store, suffixes in groups:
+            with self.subTest(store=type(store).__name__):
+                with self.assertRaises(RuntimeError) as failure:
+                    store.setup()
+                with connect(DSN) as db:
+                    for suffix in suffixes:
+                        old, new = f"aifw_{suffix}", f"quest_{suffix}"
+                        self.assertIn(
+                            f"ALTER TABLE {old} RENAME TO {new};",
+                            str(failure.exception),
+                        )
+                        self.assertIsNone(
+                            db.execute("SELECT to_regclass(%s)", (new,)).fetchone()[0]
+                        )
+                        self.assertIsNotNone(
+                            db.execute("SELECT to_regclass(%s)", (old,)).fetchone()[0]
+                        )
 
     def crash(self, code: int, *args: str) -> None:
         child = subprocess.run(
@@ -238,7 +286,7 @@ class LocalPostgresTest(unittest.TestCase):
         self.assertEqual(child.returncode, code, child.stderr.decode())
 
     def review_store(self):
-        from aifw_langgraph import PostgresReviewStore
+        from quest_framework_langgraph import PostgresReviewStore
 
         store = PostgresReviewStore(DSN)
         store.setup()
@@ -269,7 +317,7 @@ class LocalPostgresTest(unittest.TestCase):
         self.assertEqual(hits, set())
 
     def test_the_reference_store_keeps_one_datalab_conversion_per_key(self):
-        from aifw.documents.readers import Conversion, Conversions
+        from quest_framework.documents.readers import Conversion, Conversions
 
         store = self.review_store()
         conversions: Conversions = store
@@ -340,7 +388,9 @@ class LocalPostgresTest(unittest.TestCase):
             Knowledge(
                 index, IndexModel("synthetic-e5", "fixture-v2"), guide_model(ENGLISH)
             ).ask(scope, "case update")
-        scoped = ScopedAssets({("volunteer-guide", "another", "secret"): statement_source()})
+        scoped = ScopedAssets(
+            {("volunteer-guide", "another", "secret"): statement_source()}
+        )
 
         def read(scope: Scope, asset_id: str) -> Draft[Statement]:
             return inspect(
@@ -360,13 +410,13 @@ class LocalPostgresTest(unittest.TestCase):
             tools["inspect"].invoke({"asset_id": "secret"})
 
     def test_review_survives_process_loss_and_approves_once(self):
-        from aifw_langgraph import (
+        from psycopg import connect
+        from quest_framework_langgraph import (
             checkpointer,
             dispatch_pending,
             finalize_job,
             run_job,
         )
-        from psycopg import connect
 
         job_id = "synthetic-job-" + uuid4().hex
         store = self.review_store()
@@ -412,7 +462,7 @@ class LocalPostgresTest(unittest.TestCase):
             self.assertEqual(run_job(graph, decisions[0])["job_id"], decisions[0])
         with connect(DSN) as db:
             ledger = db.execute(
-                "SELECT closing_amount FROM aifw_synthetic_ledger WHERE save_once_key = %s",
+                "SELECT closing_amount FROM quest_framework_synthetic_ledger WHERE save_once_key = %s",
                 (decisions[0],),
             ).fetchall()
         self.assertEqual(ledger, [(105000,)])
@@ -420,7 +470,7 @@ class LocalPostgresTest(unittest.TestCase):
         self.assertNoContentInCheckpoints((job_id, decisions[0]), STATEMENT_CONTENT)
 
     def test_auto_approved_statement_survives_process_loss_and_saves_once(self):
-        from aifw_langgraph import (
+        from quest_framework_langgraph import (
             checkpointer,
             dispatch_pending,
             finalize_job,
@@ -456,14 +506,16 @@ class LocalPostgresTest(unittest.TestCase):
                     )
                 )
         self.assertEqual(
-            finalized("aifw_synthetic_ledger", "closing_amount", decision_id),
+            finalized(
+                "quest_framework_synthetic_ledger", "closing_amount", decision_id
+            ),
             [(105000,)],
         )
         self.assertNotIn(decision_id, store.pending_decisions(statements.name))
         self.assertNoContentInCheckpoints((job_id, decision_id), STATEMENT_CONTENT)
 
     def test_statement_and_call_note_dispatchers_share_one_store(self):
-        from aifw_langgraph import (
+        from quest_framework_langgraph import (
             call_notes_job,
             checkpointer,
             dispatch_pending,
@@ -505,7 +557,11 @@ class LocalPostgresTest(unittest.TestCase):
             first_statement, first_note = save_statement(), save_note()
             dispatch(ledger)
             self.assertEqual(
-                finalized("aifw_synthetic_ledger", "closing_amount", first_statement),
+                finalized(
+                    "quest_framework_synthetic_ledger",
+                    "closing_amount",
+                    first_statement,
+                ),
                 [(105000,)],
             )
             self.assertIn(first_note, pending(notes))
@@ -514,19 +570,24 @@ class LocalPostgresTest(unittest.TestCase):
             second_statement = save_statement()
             dispatch(notes)
             self.assertEqual(
-                finalized("aifw_synthetic_notes", "teacher", first_note), [("ಕಿರಣ",)]
+                finalized("quest_framework_synthetic_notes", "teacher", first_note),
+                [("ಕಿರಣ",)],
             )
             self.assertIn(second_statement, pending(ledger))
             self.assertNotIn(second_statement, pending(notes))
 
             dispatch(ledger)
             self.assertEqual(
-                finalized("aifw_synthetic_ledger", "closing_amount", second_statement),
+                finalized(
+                    "quest_framework_synthetic_ledger",
+                    "closing_amount",
+                    second_statement,
+                ),
                 [(105000,)],
             )
 
     def test_document_job_restart_after_read_does_not_read_again(self):
-        from aifw_langgraph import checkpointer, run_job
+        from quest_framework_langgraph import checkpointer, run_job
 
         job_id = "synthetic-job-" + uuid4().hex
         store = self.review_store()
@@ -547,7 +608,7 @@ class LocalPostgresTest(unittest.TestCase):
         self.assertNoContentInCheckpoints((job_id,), STATEMENT_CONTENT)
 
     def test_failed_steps_leave_no_content_in_checkpoints(self):
-        from aifw_langgraph import StepFailed, checkpointer, run_job
+        from quest_framework_langgraph import StepFailed, checkpointer, run_job
 
         class LeakyReader:
             def read(self, source):
@@ -582,7 +643,9 @@ class LocalPostgresTest(unittest.TestCase):
         )
         knowledge = Knowledge(index, model, guide_model(ENGLISH))
         source = guide_sources()[0].source
-        cases = [Scope(product_id="volunteer-guide", case_id=case) for case in ("a", "b")]
+        cases = [
+            Scope(product_id="volunteer-guide", case_id=case) for case in ("a", "b")
+        ]
         for scope in cases:
             knowledge.add_source(
                 source,
@@ -795,8 +858,8 @@ class LocalPostgresTest(unittest.TestCase):
         self.assertEqual(counted.calls, 0)
 
     def test_reindex_job_restart_adds_each_source_once(self):
-        from aifw_langgraph import checkpointer, reindex_job, run_job
         from psycopg import connect
+        from quest_framework_langgraph import checkpointer, reindex_job, run_job
 
         def passages() -> int:
             with connect(DSN) as db:
@@ -834,8 +897,8 @@ class LocalPostgresTest(unittest.TestCase):
         self.assertNoContentInCheckpoints((job_id, again), (ENGLISH, TAMIL))
 
     def test_call_notes_job_restart_saves_the_notes_once(self):
-        from aifw_langgraph import call_notes_job, checkpointer, run_job
         from psycopg import connect
+        from quest_framework_langgraph import call_notes_job, checkpointer, run_job
 
         job_id = "synthetic-call-" + uuid4().hex
         store = self.review_store()
@@ -855,7 +918,7 @@ class LocalPostgresTest(unittest.TestCase):
             saved = db.execute(
                 """
                 SELECT revision, payload->'fields'->'teacher'->>'value'
-                FROM aifw_product_drafts WHERE job_id = %s
+                FROM quest_product_drafts WHERE job_id = %s
                 """,
                 (job_id,),
             ).fetchall()

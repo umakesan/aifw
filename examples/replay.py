@@ -8,8 +8,8 @@ from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
 from pydantic import BaseModel
 
-from aifw.core.models import ModelRouter
-from aifw.core.settings import Installation, load_installation
+from quest_framework.core.models import ModelRouter
+from quest_framework.core.settings import Installation, load_installation
 
 SETTINGS = Path(__file__).resolve().parent / "settings"
 

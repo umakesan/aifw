@@ -14,7 +14,7 @@ Use the installation loader and the optional LangGraph kit with product-owned st
 
 ## Driving it with the fixture runner
 
-Preconditions: Set `AIFW_TEST_PG_DSN` to a disposable synthetic PostgreSQL database with pgvector. Prepare the Knowledge, Usage, Cloudflare and LangGraph kit extras for the full commands below.
+Preconditions: Set `QUEST_TEST_PG_DSN` to a disposable synthetic PostgreSQL database with pgvector. Prepare the Knowledge, Usage, Cloudflare and LangGraph kit extras for the full commands below.
 
 - Settings and policy: `python scripts/prove.py --require-all --pattern test_foundation.py`. Check the India and US decision and the observed send count.
 - Restart and approval: `python scripts/prove.py --require-all --pattern test_local_postgres.py`. Check the approved statement writes once after restart and that each document type's dispatcher handles its own work.

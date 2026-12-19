@@ -2,9 +2,9 @@
 
 from pydantic import BaseModel, PositiveInt
 
-from aifw.core.contracts import PageQuote
-from aifw.documents import DocumentType, SourceRef, extract
-from aifw.documents.extraction import Candidates
+from quest_framework.core.contracts import PageQuote
+from quest_framework.documents import DocumentType, SourceRef, extract
+from quest_framework.documents.extraction import Candidates
 from examples.replay import replay_router
 
 

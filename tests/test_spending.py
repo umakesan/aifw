@@ -16,14 +16,14 @@ from uuid import uuid4
 import httpx
 from pydantic import BaseModel, SecretStr
 
-from aifw.core.models import ModelRoute, ModelRouter, Selection
-from aifw.core.settings import Installation, load_installation
-from aifw.core.usage import LimitReached, Price, Usage, UsageMeter, reconcile
-from aifw.documents.readers import DatalabReader, ReaderError
 from examples.replay import RecordedChat, recorded, replay_installation
 from examples.shop_invoice import invoice_pdf, invoice_reader
+from quest_framework.core.models import ModelRoute, ModelRouter, Selection
+from quest_framework.core.settings import Installation, load_installation
+from quest_framework.core.usage import LimitReached, Price, Usage, UsageMeter, reconcile
+from quest_framework.documents.readers import DatalabReader, ReaderError
 
-DSN = os.environ.get("AIFW_TEST_PG_DSN")
+DSN = os.environ.get("QUEST_TEST_PG_DSN")
 ROOT = Path(__file__).resolve().parents[1]
 SETTINGS = """
 product = "{product}"
@@ -213,8 +213,8 @@ class MeterTest(unittest.TestCase):
         self.assertEqual(reconcile(usage, 50), (0, "none"))
 
     def test_each_provider_ceiling_is_read_from_its_own_field(self):
-        from aifw.core.models import _ModelTransport
-        from aifw.policy import GuardedAsyncTransport, GuardedTransport
+        from quest_framework.core.models import _ModelTransport
+        from quest_framework.policy import GuardedAsyncTransport, GuardedTransport
 
         policy = replay_installation().policy
         cases = (
@@ -285,8 +285,8 @@ class MeterTest(unittest.TestCase):
         self.assertEqual(reconcile(sink.finish.call_args.args[-1], 50), (0, "none"))
 
     def test_only_framework_denials_and_connect_failures_count_as_unsent(self):
-        from aifw.core.usage import CallUsage, send_recorded
-        from aifw.policy import Denied, PolicyDenied
+        from quest_framework.core.usage import CallUsage, send_recorded
+        from quest_framework.policy import Denied, PolicyDenied
 
         cases = (
             (httpx.ConnectError("made-up"), False),
@@ -322,7 +322,7 @@ class MeterTest(unittest.TestCase):
     def test_retry_after_is_read_from_a_wrapped_cause(self):
         from langchain_core.exceptions import ModelRateLimitError
 
-        from aifw.core.models import _retry_delay
+        from quest_framework.core.models import _retry_delay
 
         def wrapped(seconds: str) -> Exception:
             cause = httpx.HTTPStatusError(
@@ -434,12 +434,12 @@ class MeterTest(unittest.TestCase):
 
 
 @unittest.skipUnless(
-    DSN, "Set AIFW_TEST_PG_DSN to the isolated synthetic Postgres database"
+    DSN, "Set QUEST_TEST_PG_DSN to the isolated synthetic Postgres database"
 )
-@unittest.skipUnless(find_spec("psycopg"), "Requires the aifw usage extra")
+@unittest.skipUnless(find_spec("psycopg"), "Requires the quest_framework usage extra")
 class SpendTest(unittest.TestCase):
     def setUp(self):
-        from aifw.usage_postgres import PostgresUsageSink
+        from quest_framework.usage_postgres import PostgresUsageSink
 
         self.sink = PostgresUsageSink(DSN)
         self.sink.setup()
@@ -458,7 +458,7 @@ class SpendTest(unittest.TestCase):
 
         with connect(DSN) as db:
             row = db.execute(
-                "SELECT spend_paise, reserved_paise FROM aifw_usage_month WHERE product = %s",
+                "SELECT spend_paise, reserved_paise FROM quest_usage_month WHERE product = %s",
                 (self.product,),
             ).fetchone()
         return (row[0], row[1]) if row else (0, 0)
@@ -469,7 +469,7 @@ class SpendTest(unittest.TestCase):
 
         with connect(DSN, row_factory=dict_row) as db:
             return db.execute(
-                "SELECT * FROM aifw_usage_calls WHERE product = %s", (self.product,)
+                "SELECT * FROM quest_usage_calls WHERE product = %s", (self.product,)
             ).fetchall()
 
     def test_unbounded_concurrent_calls_never_dispatch(self):
@@ -568,11 +568,12 @@ class SpendTest(unittest.TestCase):
         with connect(DSN) as db:
             with self.assertRaises(errors.CheckViolation), db.transaction():
                 db.execute(
-                    "UPDATE aifw_usage_calls SET cost_paise = -1 WHERE key = %s", (key,)
+                    "UPDATE quest_usage_calls SET cost_paise = -1 WHERE key = %s",
+                    (key,),
                 )
             with self.assertRaises(errors.CheckViolation), db.transaction():
                 db.execute(
-                    "UPDATE aifw_usage_month SET spend_paise = -1 WHERE product = %s",
+                    "UPDATE quest_usage_month SET spend_paise = -1 WHERE product = %s",
                     (self.product,),
                 )
 
@@ -734,15 +735,17 @@ class SpendTest(unittest.TestCase):
         self.assertEqual(self.month(), (40, 0))
 
 
-@unittest.skipUnless(find_spec("psycopg"), "Install aifw[usage] for the usage sink")
+@unittest.skipUnless(
+    find_spec("psycopg"), "Install quest_framework[usage] for the usage sink"
+)
 class UsageExtraTest(unittest.TestCase):
     def test_postgres_sink_imports_without_langgraph(self):
-        hidden = ("langgraph", "aifw_langgraph")
+        hidden = ("langgraph", "quest_framework_langgraph")
         code = (
             "import sys\n"
             f"for name in {hidden!r}:\n"
             "    sys.modules[name] = None\n"
-            "import aifw.usage_postgres\n"
+            "import quest_framework.usage_postgres\n"
             "loaded = [name for name, module in sys.modules.items()\n"
             f"          if module is not None and name.startswith({hidden!r})]\n"
             "assert not loaded, loaded\n"

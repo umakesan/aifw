@@ -2,11 +2,11 @@
 
 from pydantic import BaseModel, PositiveInt
 
-from aifw.documents import DocumentType, SourceRef, extract
-from aifw.documents.extraction import Candidates
-from aifw.documents.readers import DoclingReader
 from examples.replay import replay_router
 from examples.synthetic_pdf import synthetic_pdf
+from quest_framework.documents import DocumentType, SourceRef, extract
+from quest_framework.documents.extraction import Candidates
+from quest_framework.documents.readers import DoclingReader
 
 
 class DeliveryReceipt(BaseModel):

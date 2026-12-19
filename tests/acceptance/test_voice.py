@@ -3,14 +3,14 @@
 import os
 import unittest
 
-from aifw.voice import call_notes
 from examples.kannada_call import CALLER, note_models, plan
+from quest_framework.voice import call_notes
 
 from .phone import place_call
 
 
 @unittest.skipUnless(
-    os.getenv("AIFW_RUN_VOICE") == "1", "Requires the isolated Linux voice runner"
+    os.getenv("QUEST_RUN_VOICE") == "1", "Requires the isolated Linux voice runner"
 )
 class Voice(unittest.IsolatedAsyncioTestCase):
     async def test_uat_7_1(self):

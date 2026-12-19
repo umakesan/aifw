@@ -1,14 +1,14 @@
 import importlib.util
 import unittest
 
-from aifw.documents import extract
-from aifw.documents.readers import DoclingReader
 from examples.banking_statement import (
     STATEMENT_LINES,
     statement_models,
     statement_source,
     statement_type,
 )
+from quest_framework.documents import extract
+from quest_framework.documents.readers import DoclingReader
 
 
 @unittest.skipUnless(
