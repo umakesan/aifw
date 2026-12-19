@@ -34,7 +34,7 @@ run_id=$(printf '%s' "${scratch##*.}" | tr '[:upper:]' '[:lower:]')
 name="linux-proof-$run_id"
 image="${name}:local"
 cleanup() {
-    docker container rm -f "${name}-stage" "${name}-prove" >/dev/null 2>&1 || true
+    docker container rm -f "${name}-stage" "${name}-prove" "${name}-results" >/dev/null 2>&1 || true
     docker volume rm "$name" >/dev/null 2>&1 || true
     docker image rm "$image" >/dev/null 2>&1 || true
     rm -rf -- "$scratch"
@@ -44,11 +44,21 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 git -C "$checkout" bundle create "$scratch/checkout.bundle" HEAD
+chmod a+r "$scratch/checkout.bundle"
 docker build --platform linux/amd64 --tag "$image" "$recipe" 2>&1 | tee "$evidence/image.log"
 docker volume create "$name" >/dev/null
-mounts=(--mount "type=volume,source=$name,target=/proof" --mount "type=bind,source=$evidence,target=/evidence")
-docker run --rm --name "${name}-stage" --platform linux/amd64 "${mounts[@]}" \
+state="type=volume,source=$name,target=/state"
+stage_status=0 proof_status=0 export_status=0
+docker run --rm --name "${name}-stage" --platform linux/amd64 --mount "$state" \
     --mount "type=bind,source=$scratch/checkout.bundle,target=/checkout.bundle,readonly" \
-    "$image" stage "$commit" 2>&1 | tee "$evidence/stage.log"
-docker run --rm --name "${name}-prove" --platform linux/amd64 --network none "${mounts[@]}" \
-    "$image" prove 2>&1 | tee "$evidence/proof.log"
+    "$image" stage "$commit" 2>&1 | tee "$evidence/stage.log" || stage_status=$?
+if (( stage_status == 0 )); then
+    docker run --rm --name "${name}-prove" --platform linux/amd64 --network none --mount "$state" \
+        "$image" prove 2>&1 | tee "$evidence/proof.log" || proof_status=$?
+fi
+
+# Export through stdout so the container needs no writable host directory or matching UID.
+docker run --rm --name "${name}-results" --platform linux/amd64 --network none \
+    --mount "$state,readonly" --entrypoint tar "$image" -C /evidence -cf - . \
+    | (umask 077; tar -xf - --no-same-owner --no-same-permissions -C "$evidence") || export_status=$?
+(( stage_status == 0 && proof_status == 0 && export_status == 0 ))

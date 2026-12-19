@@ -84,10 +84,9 @@ prove() {
     python --version
     node --version
     espeak-ng --voices=kn
-    install -d -m 700 -o postgres /proof/db
-    runuser -u postgres -- initdb -D /proof/db --auth=trust > /evidence/postgres-init.log
-    trap 'runuser -u postgres -- pg_ctl -D /proof/db -m fast -w stop' EXIT
-    runuser -u postgres -- pg_ctl -D /proof/db -l /proof/db/server.log \
+    initdb -D /proof/db --auth=trust > /evidence/postgres-init.log
+    trap 'pg_ctl -D /proof/db -m fast -w stop' EXIT
+    pg_ctl -D /proof/db -l /proof/db/server.log \
         -o '-h 127.0.0.1 -k /proof/db -p 5432' -w start
     createdb -U postgres -h 127.0.0.1 proof
     psql "$AIFW_TEST_PG_DSN" -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION vector' \
