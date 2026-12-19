@@ -12,6 +12,7 @@ from pipecat.frames.frames import (
     EndFrame,
     Frame,
     InputAudioRawFrame,
+    InterruptionFrame,
     MetricsFrame,
     OutputAudioRawFrame,
     VADUserStartedSpeakingFrame,
@@ -320,6 +321,7 @@ def _live(session: VoiceSession, clock: TurnClock, report: CallUsage | None = No
 
 def _step(session: VoiceSession, usage: Mapping[str, CallUsage]):
     from pipecat.audio.vad.silero import SileroVADAnalyzer
+    from pipecat.audio.vad.vad_analyzer import VADParams
     from pipecat.processors.frameworks.langchain import LangchainProcessor
     from pipecat.services.sarvam.stt import SarvamRealtimeSTTService
     from pipecat.services.sarvam.tts import SarvamTTSService
@@ -342,10 +344,50 @@ def _step(session: VoiceSession, usage: Mapping[str, CallUsage]):
             )
 
     class TTS(SarvamTTSService):
+        """Pass an interruption on to the phone before replacing the provider socket.
+
+        When the caller interrupts the reply, Pipecat drops the reply's audio,
+        stops reading the Sarvam socket, closes it and opens a new one, and only
+        then passes the interruption on, so the caller would keep hearing the
+        reply while Sarvam answers the close and the new connection. The
+        interruption goes on once the old socket can deliver no more audio,
+        before the close.
+        """
+
+        _interruption: InterruptionFrame | None = None
+        _passed_on: InterruptionFrame | None = None
+
         async def _websocket_connect(self, uri, **kwargs):
             return await _provider_socket(
                 uri, check_tts, usage.get("voice.tts"), **kwargs
             )
+
+        async def process_frame(self, frame: Frame, direction: FrameDirection):
+            if not (
+                isinstance(frame, InterruptionFrame)
+                and direction == FrameDirection.DOWNSTREAM
+            ):
+                await super().process_frame(frame, direction)
+                return
+            self._interruption = frame
+            try:
+                await super().process_frame(frame, direction)
+            finally:
+                self._interruption = self._passed_on = None
+
+        async def _disconnect_websocket(self):
+            # Sarvam's _disconnect has already cancelled the socket's receive task.
+            frame, self._interruption = self._interruption, None
+            if frame is not None:
+                self._passed_on = frame
+                await super().push_frame(frame, FrameDirection.DOWNSTREAM)
+            await super()._disconnect_websocket()
+
+        async def push_frame(
+            self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM
+        ):
+            if frame is not self._passed_on:
+                await super().push_frame(frame, direction)
 
     language = Language(session.plan.language)
     stt = STT(
@@ -374,7 +416,12 @@ def _step(session: VoiceSession, usage: Mapping[str, CallUsage]):
         ]
 
     reply = session.models.chat_model("voice.reply", "call_text", prepare=messages)
-    return stt, SileroVADAnalyzer(), LangchainProcessor(reply), tts
+    # A caller who talks over the reply must silence it within 300 ms.
+    # Pipecat's volume gate reads a 400 ms loudness window and Silero adds a
+    # frame or two, so speech is confirmed on Silero's confidence alone after
+    # two 32 ms frames.
+    vad = SileroVADAnalyzer(params=VADParams(start_secs=0.064, min_volume=0.0))
+    return stt, vad, LangchainProcessor(reply), tts
 
 
 def _collect_usage(service: FrameProcessor, report: CallUsage) -> None:
