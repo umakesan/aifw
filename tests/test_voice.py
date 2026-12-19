@@ -80,9 +80,11 @@ class FixtureCallAudio:
         self.sample_rate = sample_rate
         self.clock = TurnClock()
 
-    def play_until(self, position_ms: int) -> None:
+    def play_until(self, position_ms: int, level: float | None = None) -> None:
         while self.clock.heard_ms < position_ms:
-            self.clock.hear(self.sample_rate * FRAME_MS // 1000, self.sample_rate)
+            self.clock.hear(
+                self.sample_rate * FRAME_MS // 1000, self.sample_rate, level
+            )
 
 
 def live_policy(realtime_country: str) -> Policy:
@@ -395,6 +397,39 @@ class VoiceContractTest(unittest.TestCase):
                 assistant = record.turns[1]
                 self.assertAlmostEqual(assistant.start_ms, 2300, delta=FRAME_MS)
                 self.assertAlmostEqual(assistant.end_ms, 3100, delta=FRAME_MS)
+
+    def test_late_voice_marks_place_the_turn_at_the_caller_sound(self):
+        # Speech and pauses as Silero hears them: confident a frame or two
+        # after the sound begins, still confident a frame after it ends, and
+        # its marks reach the clock after more audio has been counted.
+        speech, quiet, loud = (400, 1300), 10**-4, 0.1
+        call = FixtureCallAudio(16000)
+        call.play_until(speech[0], quiet)
+        call.play_until(560, loud)
+        call.clock.started("caller")
+        call.play_until(700, loud)
+        call.clock.speech_started(0.064)
+        call.play_until(800, quiet)
+        call.play_until(speech[1], loud)
+        call.play_until(1620, quiet)
+        call.clock.speech_stopped(0.2)
+        call.play_until(2000, quiet)
+        call.clock.said("caller", CALLER)
+        call.clock.stopped("caller")
+        (turn,) = call.clock.turns()
+        self.assertEqual((turn.start_ms, turn.end_ms), speech)
+
+    def test_voice_marks_keep_their_place_when_line_noise_never_stops(self):
+        call = FixtureCallAudio(16000)
+        call.play_until(1500, 0.1)
+        call.clock.speech_started(0.2)
+        call.clock.started("caller")
+        call.play_until(2500, 0.1)
+        call.clock.speech_stopped(0.2)
+        call.clock.said("caller", CALLER)
+        call.clock.stopped("caller")
+        (turn,) = call.clock.turns()
+        self.assertEqual((turn.start_ms, turn.end_ms), (1300, 2300))
 
     def test_sarvam_model_ids_come_from_the_settings_file(self):
         voice = step_voice("saaras:v3-realtime", "bulbul:v3-beta")

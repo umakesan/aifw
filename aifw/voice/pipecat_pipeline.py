@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from typing import Any, cast
 
+import numpy as np
 from loguru import logger
 from pipecat.frames.frames import (
     BotStoppedSpeakingFrame,
@@ -111,6 +112,12 @@ async def _provider_socket(
     return _CheckedSocket(socket, lambda: authorize(url))
 
 
+def _level(pcm: bytes) -> float:
+    """RMS of 16-bit PCM as a fraction of full scale."""
+    samples = np.frombuffer(pcm, dtype="<i2").astype(np.float64)
+    return float(np.sqrt(np.mean(samples**2))) / 32768 if samples.size else 0.0
+
+
 class _AudioClock(FrameProcessor):
     """Count caller audio as it enters and note voice activity on that count."""
 
@@ -121,7 +128,7 @@ class _AudioClock(FrameProcessor):
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
         if isinstance(frame, InputAudioRawFrame):
-            self.clock.hear(frame.num_frames, frame.sample_rate)
+            self.clock.hear(frame.num_frames, frame.sample_rate, _level(frame.audio))
         elif direction == FrameDirection.UPSTREAM:
             if isinstance(frame, VADUserStartedSpeakingFrame):
                 self.clock.speech_started(frame.start_secs)
