@@ -12,7 +12,7 @@ class _AliasLoader(importlib.abc.Loader):
         self.target = target
 
     def create_module(self, spec):
-        # The finder only answers names under the old package, so the target is always the matching quest_framework module.
+        # The finder only answers names under the old package, so the target is always the matching module under the new package name.
         # nosemgrep: python.lang.security.audit.non-literal-import.non-literal-import
         module = importlib.import_module(self.target)
         self.spec = module.__spec__
@@ -47,6 +47,6 @@ def install_alias(old: str, new: str) -> None:
         stacklevel=3,
     )
     sys.meta_path.insert(0, _AliasFinder(old, new))
-    # The finder only answers names under the old package, so the target is always the matching quest_framework module.
+    # The target is the literal new package name (quest_framework or quest_framework_langgraph) that each alias module passes in.
     # nosemgrep: python.lang.security.audit.non-literal-import.non-literal-import
     sys.modules[old] = importlib.import_module(new)
