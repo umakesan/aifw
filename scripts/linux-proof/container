@@ -81,6 +81,9 @@ prove() {
     export AIFW_E5_REVISION="$E5_REVISION" QUEST_E5_REVISION="$E5_REVISION"
     export AIFW_TEST_PG_DSN=postgresql://postgres@127.0.0.1:5432/proof
     export QUEST_TEST_PG_DSN="$AIFW_TEST_PG_DSN"
+    # Nested clean-copy scenarios come from git archive, which has no node_modules.
+    export AIFW_TS_MODULES="$PWD/clients/typescript/node_modules"
+    export QUEST_TS_MODULES="$AIFW_TS_MODULES"
     python --version
     node --version
     espeak-ng --voices=kn
