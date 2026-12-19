@@ -182,10 +182,12 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
                 stt_events.append(data.get("event", ""))
                 if data.get("event") == "speech_end":
                     await ws.send_json(
+                        # Sarvam's realtime final names its words `text` and, for a
+                        # fixed language_code, sends no language field.
                         {
                             "event": "transcript.final",
-                            "transcript": CALLER,
-                            "language_code": "kn-IN",
+                            "utterance_idx": stt_events.count("speech_end") - 1,
+                            "text": CALLER,
                         }
                     )
                 elif data.get("event") == "ping":
