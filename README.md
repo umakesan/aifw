@@ -24,6 +24,10 @@ Publishing a guide source embeds every passage, then replaces the older passages
 
 A Voice call checks every route, reserves each paid service, talks in Live or step mode, and writes notes with call moments after the call.
 
+## Full proof
+
+Use the [isolated Linux runner](docs/linux-proof.md) to run the complete pre-check-in gate and the loopback TypeScript journey, locally or on GitHub Actions.
+
 ## Local examples
 
 - Banking reads a synthetic digital statement with Docling, verifies its totals and opens a review. The kit uses local PostgreSQL to resume the job and save an approval once.
