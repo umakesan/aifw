@@ -42,7 +42,7 @@ def install_alias(old: str, new: str) -> None:
     warnings.warn(
         f"{old} is deprecated; import {new} instead. Removal is planned for 0.3.0.",
         DeprecationWarning,
-        stacklevel=2,
+        stacklevel=3,
     )
     sys.meta_path.insert(0, _AliasFinder(old, new))
     sys.modules[old] = importlib.import_module(new)

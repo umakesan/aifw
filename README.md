@@ -48,7 +48,15 @@ The pre-check-in dependency scan reads the local OSV database and checks both th
 
 ## Migrating from aifw 0.1.0
 
-Quest Framework was formerly aifw. Install `quest-framework` and import `quest_framework`; install `quest-framework-langgraph` and import `quest_framework_langgraph` for the optional kit. The old `aifw` and `aifw_langgraph` imports emit a deprecation warning and are planned for removal in 0.3.0. They cannot safely coexist with the unrelated PyPI `aifw` package.
+Quest Framework was formerly aifw. Install from a GitHub checkout rather than PyPI:
+
+```sh
+git clone https://github.com/umakesan/aifw.git
+cd aifw
+python -m pip install . ./kit
+```
+
+The command installs both `quest-framework` and the optional `quest-framework-langgraph` kit together. To install only the core, use `python -m pip install .`. Import them as `quest_framework` and `quest_framework_langgraph`. The old `aifw` and `aifw_langgraph` imports emit a deprecation warning and are planned for removal in 0.3.0. They cannot safely coexist with the unrelated PyPI `aifw` package.
 
 Rename proof environment variables from `AIFW_` to `QUEST_`. Callbacks send both `X-Quest-Timestamp` and `X-Quest-Signature` and the legacy `X-AIFW-` headers through 0.2.x; the legacy headers are planned for removal in 0.3.0.
 

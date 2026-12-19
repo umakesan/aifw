@@ -740,7 +740,7 @@ class SpendTest(unittest.TestCase):
 )
 class UsageExtraTest(unittest.TestCase):
     def test_postgres_sink_imports_without_langgraph(self):
-        hidden = ("langgraph", "quest_framework_langgraph")
+        hidden = ("langgraph", "quest_framework_langgraph", "aifw_langgraph")
         code = (
             "import sys\n"
             f"for name in {hidden!r}:\n"

@@ -143,7 +143,8 @@ class Access(unittest.TestCase):
             self.assertEqual(resolved.returncode, 0, resolved.stderr)
             self.assertIn("docling==", resolved.stdout)
             self.assertNotRegex(
-                resolved.stdout, r"(?m)^(?:langgraph|quest-framework-langgraph)=="
+                resolved.stdout,
+                r"(?m)^(?:langgraph|quest-framework-langgraph|aifw-langgraph)==",
             )
             seen = set()
             while pending:
@@ -182,7 +183,7 @@ class Access(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         obs = json.loads(result.stdout)
-        self.assertEqual(obs["unavailable"], [True, True])
+        self.assertEqual(obs["unavailable"], [True, True, True])
         self.assertEqual(obs["data"], {"invoice_number": "RS001", "total": 840})
         self.assertEqual(obs["attempts"], [])
 
@@ -265,9 +266,10 @@ class Access(unittest.TestCase):
                     time.sleep(0.01)
                 self.assertTrue(server.started)
                 with httpx.Client(trust_env=False) as http:
+                    schema = http.get(base + "/openapi.json").json()
+                    self.assertEqual(schema["info"]["title"], "Quest Framework")
                     self.assertEqual(
-                        http.get(base + "/openapi.json").json(),
-                        json.loads((client / "openapi.json").read_text()),
+                        schema, json.loads((client / "openapi.json").read_text())
                     )
                 result = subprocess.run(
                     ["node", "read_invoice.ts"],
@@ -302,7 +304,7 @@ import importlib.util, json, sys
 sys.path.insert(0, sys.argv[1])
 from zero_egress import zero_egress
 with zero_egress() as attempts:
-    unavailable = [importlib.util.find_spec(n) is None for n in ("quest_framework_langgraph", "langgraph")]
+    unavailable = [importlib.util.find_spec(n) is None for n in ("quest_framework_langgraph", "aifw_langgraph", "langgraph")]
     from quest_framework.core.contracts import Scope
     from quest_framework.vision import inspect, ScopedAssets
     from examples.shop_invoice import invoice_models, invoice_photo, invoice_reader, invoice_type
