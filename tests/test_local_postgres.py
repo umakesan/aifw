@@ -235,10 +235,22 @@ class LocalPostgresTest(unittest.TestCase):
 
     def test_rename_guard_preserves_legacy_tables(self):
         """The approved migration refuses to create empty tables beside old ones."""
-        from psycopg import connect
+        from psycopg import connect, sql
         from quest_framework_langgraph import PostgresReviewStore
 
         from quest_framework.usage_postgres import PostgresUsageSink
+
+        later_schema = f"later_{uuid4().hex}"
+        with connect(DSN) as db:
+            schema = db.execute("SELECT current_schema()").fetchone()[0]
+            if isinstance(schema, bytes):
+                schema = schema.decode("utf-8")
+            db.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(later_schema)))
+        self.addCleanup(lambda: self._drop_guard_schema(later_schema))
+        target, _, parameters = DSN.partition("?")
+        query = dict(parse_qsl(parameters))
+        query["options"] = f"-csearch_path={schema},{later_schema},public"
+        self.enterContext(patch(f"{__name__}.DSN", f"{target}?{urlencode(query)}"))
 
         groups = (
             (PostgresUsageSink(DSN), ("usage_month", "usage_calls")),
@@ -258,6 +270,12 @@ class LocalPostgresTest(unittest.TestCase):
             for _, suffixes in groups:
                 for suffix in suffixes:
                     db.execute(f"CREATE TABLE aifw_{suffix} (id text)")
+                    db.execute(
+                        sql.SQL("CREATE TABLE {}.{} (id text)").format(
+                            sql.Identifier(later_schema),
+                            sql.Identifier(f"quest_{suffix}"),
+                        )
+                    )
         for store, suffixes in groups:
             with self.subTest(store=type(store).__name__):
                 with self.assertRaises(RuntimeError) as failure:
@@ -266,15 +284,27 @@ class LocalPostgresTest(unittest.TestCase):
                     for suffix in suffixes:
                         old, new = f"aifw_{suffix}", f"quest_{suffix}"
                         self.assertIn(
-                            f"ALTER TABLE {old} RENAME TO {new};",
+                            f'ALTER TABLE "{schema}".{old} RENAME TO {new};',
                             str(failure.exception),
                         )
                         self.assertIsNone(
-                            db.execute("SELECT to_regclass(%s)", (new,)).fetchone()[0]
+                            db.execute(
+                                "SELECT to_regclass(format('%%I.%%I', %s::text, %s::text))",
+                                (schema, new),
+                            ).fetchone()[0]
                         )
                         self.assertIsNotNone(
-                            db.execute("SELECT to_regclass(%s)", (old,)).fetchone()[0]
+                            db.execute(
+                                "SELECT to_regclass(format('%%I.%%I', %s::text, %s::text))",
+                                (schema, old),
+                            ).fetchone()[0]
                         )
+
+    def _drop_guard_schema(self, name):
+        from psycopg import connect, sql
+
+        with connect(DSN) as db:
+            db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(name)))
 
     def crash(self, code: int, *args: str) -> None:
         child = subprocess.run(

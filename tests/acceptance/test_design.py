@@ -135,7 +135,7 @@ class Design(unittest.TestCase):
                     self.assertIn(entry, code)
                     self.assertNotRegex(
                         code,
-                        r"(?m)^\s*(?:from|import) (?:langgraph|quest_framework_langgraph)\b",
+                        r"(?m)^\s*(?:from|import) (?:langgraph|quest_framework_langgraph|aifw_langgraph)\b",
                     )
         self.skipTest("Pending captain read of the six LangGraph rows")
 

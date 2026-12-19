@@ -1,6 +1,7 @@
 """The approved 0.2.x migration keeps the old import modules identical."""
 
 import importlib
+import subprocess
 import sys
 import unittest
 import warnings
@@ -21,6 +22,16 @@ class CompatibilityTest(unittest.TestCase):
                 sum(issubclass(w.category, DeprecationWarning) for w in seen), 1
             )
             self.assertEqual(sys.modules[old].__name__, new)
+        result = subprocess.run(
+            [sys.executable, "-c", f"import {old}"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertIn(
+            f"<string>:1: DeprecationWarning: {old} is deprecated; import {new} instead.",
+            result.stderr,
+        )
 
     def test_framework_alias(self):
         self.check_alias("aifw", "quest_framework", ("core", "extraction"))
