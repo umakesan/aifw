@@ -217,21 +217,53 @@ class _ReplyEnd(FrameProcessor):
         await self.push_frame(frame, direction)
 
 
+_PIPECAT = "pipecat."
+
+
+def _pipecat_switches() -> list[tuple[str, bool]]:
+    """The host's Loguru switches that decide whether Pipecat logs."""
+    # Loguru has no public reader for what enable and disable set. Its core
+    # keeps (dotted prefix, enabled) pairs, deepest first, under its lock.
+    core = cast(Any, logger)._core
+    with core.lock:
+        return [
+            (name, enabled)
+            for name, enabled in core.activation_list
+            if name.startswith(_PIPECAT) or _PIPECAT.startswith(name)
+        ]
+
+
+def _restore_pipecat(switches: list[tuple[str, bool]]) -> None:
+    """Set Pipecat's logging back to `switches`, through Loguru's own calls."""
+    on = next(
+        (enabled for name, enabled in switches if _PIPECAT.startswith(name)), True
+    )
+    (logger.enable if on else logger.disable)("pipecat")
+    # A module's switch is kept only where it differs from its parent's, so
+    # parents go first.
+    for name, enabled in sorted(switches, key=lambda switch: switch[0].count(".")):
+        if name.startswith(_PIPECAT) and name != _PIPECAT:
+            (logger.enable if enabled else logger.disable)(name[:-1])
+
+
 class _QuietPipecat:
     """Silence Pipecat's logs, which can hold the caller's words, during calls.
 
-    Loguru has no per-call switch, so the silence lasts while any call runs
-    and Pipecat logging is turned back on when the last call ends.
+    Loguru has no per-call switch, so the silence lasts while any call runs.
+    When the last call ends, Pipecat logs again only where the host had
+    let it log before the first call began.
     """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._calls = 0
+        self._host: list[tuple[str, bool]] = []
 
     @contextmanager
     def during_call(self) -> Iterator[None]:
         with self._lock:
             if self._calls == 0:
+                self._host = _pipecat_switches()
                 logger.disable("pipecat")
             self._calls += 1
         try:
@@ -240,7 +272,7 @@ class _QuietPipecat:
             with self._lock:
                 self._calls -= 1
                 if self._calls == 0:
-                    logger.enable("pipecat")
+                    _restore_pipecat(self._host)
 
 
 _QUIET = _QuietPipecat()
