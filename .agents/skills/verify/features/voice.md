@@ -19,4 +19,6 @@ Preconditions: Use a compatible Linux runner with the Voice and service extras a
 
 ## Gotchas
 
-Sarvam step mode can miss the interruption assertion. Report it with its evidence. The known shared Pipecat logging issue requires separate security review.
+Step mode confirms the caller's speech on Silero's confidence over two 32 ms frames, without Pipecat's volume gate, so it clears the reply in about 160-190 ms on the fixture against the 300 ms limit. A slow or shared runner narrows that margin; report a miss with its printed timing line.
+
+Pipecat logs stay off while any call runs and afterwards return only where the host had them on before the first call. UAT-14.1 checks that no Pipecat line reaches the framework records when the host has them off.
