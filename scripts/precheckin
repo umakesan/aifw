@@ -5,6 +5,7 @@
   scripts/precheckin --fast          per-commit subset: staged secrets, format, lint
   scripts/precheckin --install-hooks write .git/hooks/pre-commit (--fast) and pre-push (full)
   scripts/precheckin --json FILE     also write the results as JSON
+  scripts/precheckin --logs DIR     retain the output from configured commands
 
 Deterministic tools decide. A missing tool is NOT RUN, never a pass, and blocks unless the
 owner waived that check (with an expiry) in precheckin.toml. Exit 0 pass, 1 blocked.
@@ -125,7 +126,8 @@ def check_deps():
 def check_sast():
     if not shutil.which("semgrep"):
         return [("static analysis (semgrep)", NOTRUN, "semgrep missing: brew install semgrep")]
-    code, out = sh("semgrep scan --config p/default --error --metrics=off --quiet")
+    config = os.environ.get("PRECHECKIN_SEMGREP_RULES", "p/default")
+    code, out = sh(["semgrep", "scan", "--config", config, "--error", "--metrics=off", "--quiet"])
     return [("static analysis (semgrep)", PASS if code == 0 else BLOCK, tail(out))]
 
 
@@ -159,7 +161,7 @@ def check_licenses(cfg):
     return [("licences", status, detail)]
 
 
-def check_cmd(cfg, key, label, fix_key=None):
+def check_cmd(cfg, key, label, fix_key=None, logs=None):
     cmd = cfg.get("project", {}).get(key, "")
     if cmd.startswith("none:"):
         return [(label, NA, cmd)]
@@ -168,6 +170,8 @@ def check_cmd(cfg, key, label, fix_key=None):
     if fix_key and cfg["project"].get(fix_key):
         sh(cfg["project"][fix_key])
     code, out = sh(cmd)
+    if logs is not None:
+        (logs / f"{key}.log").write_text(f"Command: {cmd}\nExit: {code}\n{out}\n")
     return [(label, PASS if code == 0 else BLOCK, tail(out) if code else "ok")]
 
 
@@ -207,6 +211,7 @@ def main():
     ap.add_argument("--fast", action="store_true")
     ap.add_argument("--install-hooks", action="store_true")
     ap.add_argument("--json")
+    ap.add_argument("--logs", type=Path)
     a = ap.parse_args()
     if a.install_hooks:
         install_hooks()
@@ -216,16 +221,18 @@ def main():
         print("precheckin.toml missing: the gate is NOT RUN (blocking). Copy the template from the skill's assets.")
         sys.exit(1)
     cfg = tomllib.loads(cfg_path.read_text())
+    if a.logs is not None:
+        a.logs.mkdir(parents=True, exist_ok=True)
     results = check_secrets(a.fast)
-    results += check_cmd(cfg, "format", "format", "format_fix")
-    results += check_cmd(cfg, "lint", "lint")
+    results += check_cmd(cfg, "format", "format", "format_fix", logs=a.logs)
+    results += check_cmd(cfg, "lint", "lint", logs=a.logs)
     if not a.fast:
         results += check_deps() + check_sast() + check_licenses(cfg)
-        results += check_cmd(cfg, "typecheck", "type check")
-        results += check_cmd(cfg, "test", "tests")
-        results += check_cmd(cfg, "build", "build")
+        results += check_cmd(cfg, "typecheck", "type check", logs=a.logs)
+        results += check_cmd(cfg, "test", "tests", logs=a.logs)
+        results += check_cmd(cfg, "build", "build", logs=a.logs)
         if cfg.get("project", {}).get("ui_detect"):
-            results += check_cmd(cfg, "ui_detect", "UI slop (impeccable detect)")
+            results += check_cmd(cfg, "ui_detect", "UI slop (impeccable detect)", logs=a.logs)
     results = apply_waivers(cfg, results)
     width = max(len(r[0]) for r in results)
     print(f"Pre-check-in gate ({'fast' if a.fast else 'full'}) - {dt.datetime.now():%Y-%m-%d %H:%M}")
