@@ -20,7 +20,7 @@ Check `commit.txt`, `exits.txt` and `precheckin.json` for the version and outcom
 
 ## GitHub Actions
 
-The **Full Linux proof** workflow runs this same command on a fresh hosted runner when a branch changes the proof runner or gate. It can also be started manually once the workflow is on the default branch. Its logs and uploaded synthetic results are public in a public repository. Use the local command for unpublished commits.
+The **Full Linux proof** workflow runs this same command on a fresh hosted runner for each pull request that changes the proof runner or gate. It can also be started manually once the workflow is on the default branch. Its logs and uploaded synthetic results are public in a public repository. Use the local command for unpublished commits.
 
 A hosted synthetic run can show that the Linux environment and technical journeys work; it is not release acceptance. Do not give a hosted run private review notes, design records or developer receipts. The unchanged full gate treats required skips as failures, including design cases that still need an owner’s review. Those cases need evidence for the release being reviewed, not a prior release’s sign-off.
 

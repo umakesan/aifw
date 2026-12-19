@@ -1,8 +1,7 @@
 name: Full Linux proof
 
 on:
-  push:
-    branches-ignore: [main]
+  pull_request:
     paths:
       - '.github/workflows/linux-proof.yml'
       - 'scripts/linux-proof/**'
@@ -20,6 +19,8 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          # Prove the reviewed head rather than GitHub's temporary merge commit.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Run isolated Linux proof
