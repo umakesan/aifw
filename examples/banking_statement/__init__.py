@@ -6,9 +6,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from aifw.core.review import ReviewRule
-from aifw.documents import DocumentType, SourceRef
-from aifw.documents.extraction import Candidates
+from quest_framework.core.review import ReviewRule
+from quest_framework.documents import DocumentType, SourceRef
+from quest_framework.documents.extraction import Candidates
 from examples.replay import replay_router
 from examples.synthetic_pdf import synthetic_pdf
 

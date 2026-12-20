@@ -18,7 +18,7 @@ Preconditions: Prepare the Documents extra and stage the Docling weights for the
 
 - Statement proof: `python scripts/prove.py --require-all --pattern test_banking_statement.py`. The fixture verifies each raw amount and transaction location.
 - Photo proof: `python scripts/prove.py --require-all --pattern test_documents_vision.py`. Inspect the reported region for each readable value and the unreadable status for the obscured field.
-- Staged Docling and E5: set `AIFW_DOCLING_ASSETS`, `AIFW_E5_MODEL_DIR` and `AIFW_E5_REVISION`, then run `python scripts/prove.py --require-all --pattern test_staged_models.py`.
+- Staged Docling and E5: set `QUEST_DOCLING_ASSETS`, `QUEST_E5_MODEL_DIR` and `QUEST_E5_REVISION`, then run `python scripts/prove.py --require-all --pattern test_staged_models.py`.
 
 ## Gotchas
 

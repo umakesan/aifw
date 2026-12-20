@@ -1,7 +1,7 @@
 import unittest
 from dataclasses import FrozenInstanceError
 
-from aifw import Evidence, ExtractedField, Extractor, FixtureExtractor
+from quest_framework import Evidence, ExtractedField, Extractor, FixtureExtractor
 
 
 class FixtureExtractionTest(unittest.TestCase):

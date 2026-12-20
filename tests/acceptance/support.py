@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 STATE = Path(
     os.environ.get(
-        "AIFW_SDLC_STATE",
+        "QUEST_SDLC_STATE",
         Path.home() / "stack-eval/firstmate/data/aifw-framework-sdlc/state",
     )
 )
@@ -30,6 +30,7 @@ def framework_files():
                 "--others",
                 "--exclude-standard",
                 "--",
+                "quest_framework",
                 "aifw",
                 "kit",
                 "examples",

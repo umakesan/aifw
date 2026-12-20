@@ -2,9 +2,9 @@
 
 from pydantic import BaseModel
 
-from aifw.documents import DocumentType
-from aifw.documents.extraction import Candidates
-from aifw.voice import CallPlan
+from quest_framework.documents import DocumentType
+from quest_framework.documents.extraction import Candidates
+from quest_framework.voice import CallPlan
 from examples.replay import replay_router
 
 CALLER = "ನನ್ನ ಹೆಸರು ಕಿರಣ"

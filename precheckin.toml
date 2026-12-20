@@ -1,7 +1,7 @@
 [project]
-format = "ruff format --check aifw kit tests"
-lint = "ruff check aifw kit tests"
-typecheck = "mypy aifw kit --exclude kit/build"
+format = "ruff format --check quest_framework aifw kit tests"
+lint = "ruff check quest_framework aifw kit tests"
+typecheck = "mypy quest_framework aifw kit --exclude kit/build"
 test = "python3 scripts/prove.py --require-all"
 build = "python3 scripts/build-wheels.py"
 ui_detect = "none: Python library and headless local examples"

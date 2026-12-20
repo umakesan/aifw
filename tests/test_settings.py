@@ -6,11 +6,11 @@ from tempfile import TemporaryDirectory
 
 from pydantic import BaseModel, SecretStr
 
-from aifw.core.settings import load_installation
-from aifw.core.usage import Price
-from aifw.documents.readers import DatalabReader
-from aifw.policy import DataRule, Denied, Route, admit
 from examples.replay import recorded
+from quest_framework.core.settings import load_installation
+from quest_framework.core.usage import Price
+from quest_framework.documents.readers import DatalabReader
+from quest_framework.policy import DataRule, Denied, Route, admit
 
 DATALAB_ROUTE = """
 [routes.datalab]

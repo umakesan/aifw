@@ -14,8 +14,8 @@ from time import perf_counter
 
 from test_voice_pipeline import REPLY, _encode, _speech
 
-from aifw.policy import Policy
 from examples.kannada_call import CALLER, plan
+from quest_framework.policy import Policy
 
 
 class ObservedPolicy(Policy):
@@ -53,10 +53,10 @@ async def place_call(mode):
     from test_voice import RecordingSink
     from websockets.asyncio.client import connect
 
-    from aifw.core.models import ModelRoute, ModelRouter, Selection
-    from aifw.core.usage import Price, UsageMeter
-    from aifw.policy import DataRule, Route
-    from aifw.voice import PhoneLine, VoiceSession, VoiceSettings
+    from quest_framework.core.models import ModelRoute, ModelRouter, Selection
+    from quest_framework.core.usage import Price, UsageMeter
+    from quest_framework.policy import DataRule, Route
+    from quest_framework.voice import PhoneLine, VoiceSession, VoiceSettings
 
     app = FastAPI()
     listen = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

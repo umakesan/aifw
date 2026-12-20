@@ -22,7 +22,7 @@ def main() -> None:
     options = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     sys.path[:0] = [str(root), str(root / "tests")]
-    os.environ["AIFW_ZERO_EGRESS"] = "1"
+    os.environ["QUEST_ZERO_EGRESS"] = "1"
     from zero_egress import guard_until_exit
 
     attempts = guard_until_exit()

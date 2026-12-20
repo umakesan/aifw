@@ -10,10 +10,10 @@ from unittest.mock import Mock, patch
 import httpx
 from pydantic import BaseModel, SecretStr
 
-from aifw.core.models import ModelRoute, ModelRouter, Selection
-from aifw.core.usage import LimitReached, Price, UsageMeter, reconcile
-from aifw.policy import PolicyDenied
 from examples.replay import replay_installation
+from quest_framework.core.models import ModelRoute, ModelRouter, Selection
+from quest_framework.core.usage import LimitReached, Price, UsageMeter, reconcile
+from quest_framework.policy import PolicyDenied
 
 REPLY = {
     "id": "msg_synthetic",
@@ -260,7 +260,7 @@ class AnthropicRouteTest(unittest.TestCase):
                 )
 
     def test_a_transport_refusal_reaches_the_caller_as_itself(self):
-        from aifw.core.models import _ModelTransport
+        from quest_framework.core.models import _ModelTransport
 
         def refuse(self, body, operation):
             raise LimitReached("Serialized request exceeds the reserved input bound")
@@ -292,7 +292,7 @@ class AnthropicRouteTest(unittest.TestCase):
                 Exchange(REPLY) as exchange,
                 patch.object(_ModelTransport, "_check", refuse),
                 patch.object(_ModelTransport, "_checked", lambda self: True),
-                patch("aifw.core.models.time.sleep") as slept,
+                patch("quest_framework.core.models.time.sleep") as slept,
                 self.assertRaises(LimitReached) as refused,
             ):
                 call()
@@ -352,9 +352,9 @@ class AnthropicRouteTest(unittest.TestCase):
     def test_a_request_off_the_route_is_refused_before_it_leaves(self):
         import httpx2
 
-        from aifw.core.httpx2_bridge import Httpx2Transport
-        from aifw.core.models import _ModelTransport
-        from aifw.policy import GuardedAsyncTransport, GuardedTransport
+        from quest_framework.core.httpx2_bridge import Httpx2Transport
+        from quest_framework.core.models import _ModelTransport
+        from quest_framework.policy import GuardedAsyncTransport, GuardedTransport
 
         policy = replay_installation().policy
         sent: list[httpx.Request] = []

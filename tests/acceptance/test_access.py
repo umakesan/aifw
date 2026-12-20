@@ -20,16 +20,22 @@ import httpx
 from packaging.requirements import Requirement
 from pydantic import SecretStr
 
-from aifw.core.settings import load_installation
-from aifw.core.usage import UsageSink
-from aifw.documents import extract
-from aifw.policy import DataRule, GuardedTransport, Policy, PolicyDenied, Route
 from examples.replay import SETTINGS
 from examples.shop_invoice import (
     invoice_models,
     invoice_pdf,
     invoice_reader,
     invoice_type,
+)
+from quest_framework.core.settings import load_installation
+from quest_framework.core.usage import UsageSink
+from quest_framework.documents import extract
+from quest_framework.policy import (
+    DataRule,
+    GuardedTransport,
+    Policy,
+    PolicyDenied,
+    Route,
 )
 
 from .support import ROOT, STATE, framework_files
@@ -136,7 +142,10 @@ class Access(unittest.TestCase):
             )
             self.assertEqual(resolved.returncode, 0, resolved.stderr)
             self.assertIn("docling==", resolved.stdout)
-            self.assertNotRegex(resolved.stdout, r"(?m)^(?:langgraph|aifw-langgraph)==")
+            self.assertNotRegex(
+                resolved.stdout,
+                r"(?m)^(?:langgraph|quest-framework-langgraph|aifw-langgraph)==",
+            )
             seen = set()
             while pending:
                 dist = distribution(pending.pop())
@@ -159,7 +168,7 @@ class Access(unittest.TestCase):
                     target = site / top
                     if not target.exists():
                         target.symlink_to(dist.locate_file(top))
-            for package in ("aifw", "examples"):
+            for package in ("quest_framework", "examples"):
                 (site / package).symlink_to(ROOT / package)
             # Expose only the connection guard from the repository's tests.
             (site / "zero_egress.py").symlink_to(ROOT / "tests/zero_egress.py")
@@ -174,11 +183,13 @@ class Access(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         obs = json.loads(result.stdout)
-        self.assertEqual(obs["unavailable"], [True, True])
+        self.assertEqual(obs["unavailable"], [True, True, True])
         self.assertEqual(obs["data"], {"invoice_number": "RS001", "total": 840})
         self.assertEqual(obs["attempts"], [])
 
-    @unittest.skipUnless(find_spec("fastapi"), "Requires the aifw service extra")
+    @unittest.skipUnless(
+        find_spec("fastapi"), "Requires the quest_framework service extra"
+    )
     def test_uat_18_1(self):
         """UAT-18.1 Given a small prototype written in another programming language, when it asks the framework to read the made-up invoice, then it gets the same result with proof, using the shared description."""
         import uvicorn
@@ -190,7 +201,7 @@ class Access(unittest.TestCase):
         if not modules.exists():
             modules = Path(
                 os.environ.get(
-                    "AIFW_TS_MODULES", STATE.parent / "typescript-proof/node_modules"
+                    "QUEST_TS_MODULES", STATE.parent / "typescript-proof/node_modules"
                 )
             )
         if not modules.exists() or not shutil.which("node"):
@@ -255,9 +266,10 @@ class Access(unittest.TestCase):
                     time.sleep(0.01)
                 self.assertTrue(server.started)
                 with httpx.Client(trust_env=False) as http:
+                    schema = http.get(base + "/openapi.json").json()
+                    self.assertEqual(schema["info"]["title"], "Quest Framework")
                     self.assertEqual(
-                        http.get(base + "/openapi.json").json(),
-                        json.loads((client / "openapi.json").read_text()),
+                        schema, json.loads((client / "openapi.json").read_text())
                     )
                 result = subprocess.run(
                     ["node", "read_invoice.ts"],
@@ -266,7 +278,7 @@ class Access(unittest.TestCase):
                     check=False,
                     capture_output=True,
                     text=True,
-                    env={**os.environ, "AIFW_TEST_HTTP_URL": base},
+                    env={**os.environ, "QUEST_TEST_HTTP_URL": base},
                 )
             finally:
                 server.should_exit = True
@@ -292,9 +304,9 @@ import importlib.util, json, sys
 sys.path.insert(0, sys.argv[1])
 from zero_egress import zero_egress
 with zero_egress() as attempts:
-    unavailable = [importlib.util.find_spec(n) is None for n in ("aifw_langgraph", "langgraph")]
-    from aifw.core.contracts import Scope
-    from aifw.vision import inspect, ScopedAssets
+    unavailable = [importlib.util.find_spec(n) is None for n in ("quest_framework_langgraph", "aifw_langgraph", "langgraph")]
+    from quest_framework.core.contracts import Scope
+    from quest_framework.vision import inspect, ScopedAssets
     from examples.shop_invoice import invoice_models, invoice_photo, invoice_reader, invoice_type
     photo = invoice_photo("en")
     scope = Scope(product_id="shop_invoice", case_id="demo")

@@ -1,5 +1,5 @@
-"""Typed interfaces for document extraction."""
+"""Deprecated compatibility alias for Quest Framework."""
 
-from .extraction import Evidence, ExtractedField, Extractor, FixtureExtractor
+from quest_framework._compat import install_alias
 
-__all__ = ["Evidence", "ExtractedField", "Extractor", "FixtureExtractor"]
+install_alias(__name__, "quest_framework")

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import createClient from "openapi-fetch";
 import type { paths } from "./schema.d.ts";
 
-const origin = process.env.AIFW_TEST_HTTP_URL;
+const origin = process.env.QUEST_TEST_HTTP_URL;
 assert(origin);
 assert.equal(new URL(origin).hostname, "127.0.0.1");
 const send = globalThis.fetch;
@@ -16,7 +16,7 @@ globalThis.fetch = async (input, init) => {
 };
 await import("./client.test.ts");
 const client = createClient<paths>({
-  baseUrl: process.env.AIFW_TEST_HTTP_URL,
+  baseUrl: process.env.QUEST_TEST_HTTP_URL,
   headers: {"x-synthetic-case": "synthetic-invoice-case"},
 });
 const submitted = await client.POST("/documents/extract", {

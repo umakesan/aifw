@@ -14,7 +14,7 @@ Use the Python Knowledge entry point with a configured index and approved source
 
 ## Driving it with the fixture runner
 
-Preconditions: Set `AIFW_TEST_PG_DSN` to a disposable synthetic PostgreSQL database with pgvector. Prepare the Knowledge, Usage and LangGraph kit extras.
+Preconditions: Set `QUEST_TEST_PG_DSN` to a disposable synthetic PostgreSQL database with pgvector. Prepare the Knowledge, Usage and LangGraph kit extras.
 
 - Guide retrieval and scope: `python scripts/prove.py --require-all --pattern test_local_postgres.py`. Find the result for `test_guide_retrieval_filters_product_case_and_revision`.
 - Support verdict and remote send rules: `python scripts/prove.py --require-all --pattern test_knowledge.py`. Prepare the Cloudflare extra for its replay fixtures.

@@ -8,9 +8,9 @@ from unittest.mock import Mock, patch
 import httpx
 from pydantic import BaseModel, SecretStr
 
-from aifw.core.models import ModelRoute, ModelRouter, Selection
-from aifw.core.usage import Price, UsageMeter
 from examples.replay import replay_installation
+from quest_framework.core.models import ModelRoute, ModelRouter, Selection
+from quest_framework.core.usage import Price, UsageMeter
 
 RESPONSE = {
     "id": "resp_synthetic",
@@ -78,7 +78,7 @@ class OpenAIRouteTest(unittest.TestCase):
         self.assertEqual((usage.input_tokens, usage.output_tokens), (12, 3))
 
     def test_a_cut_off_or_filtered_reply_is_a_content_free_invalid_output(self):
-        from aifw.core.failures import ModelOutputInvalid
+        from quest_framework.core.failures import ModelOutputInvalid
 
         marker = "SYNTHETIC-CUSTOMER-7731"
         route = ModelRoute("openai", "replay", "gpt-4o-synthetic", SecretStr("fixture"))

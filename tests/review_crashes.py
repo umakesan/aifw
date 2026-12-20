@@ -7,7 +7,7 @@ from pathlib import Path
 # The subprocess loads the checkout, including its fixture examples.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from aifw_langgraph import (
+from quest_framework_langgraph import (
     PostgresReviewStore,
     call_notes_job,
     checkpointer,
@@ -24,10 +24,10 @@ from test_local_postgres import (
     statement_job,
 )
 
-from aifw.core.settings import load_installation
-from examples.volunteer_guide import FixtureGuideReader
-from examples.replay import SETTINGS
 from examples.kannada_call import note_models, plan
+from examples.replay import SETTINGS
+from examples.volunteer_guide import FixtureGuideReader
+from quest_framework.core.settings import load_installation
 
 
 class CrashAfterDraft(PostgresReviewStore):
@@ -59,7 +59,7 @@ def _crash():
 
 def main() -> None:
     action, key, *rest = sys.argv[1:]
-    dsn = os.environ["AIFW_TEST_PG_DSN"]
+    dsn = os.environ["QUEST_TEST_PG_DSN"]
     with checkpointer(dsn) as saver:
         saver.setup()
         if action == "draft":
@@ -93,6 +93,6 @@ def main() -> None:
 if __name__ == "__main__":
     from zero_egress import guard_until_exit
 
-    if os.getenv("AIFW_ZERO_EGRESS"):
+    if os.getenv("QUEST_ZERO_EGRESS"):
         guard_until_exit()
     main()
