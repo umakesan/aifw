@@ -1,5 +1,6 @@
 """Place call turns on the call's audio timeline."""
 
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from time import monotonic
@@ -17,6 +18,24 @@ class _Span:
 
 
 @dataclass
+class _Sound:
+    start_ms: float
+    end_ms: float
+    loud: bool
+
+
+# Phone line noise stays below -50 dBFS; speech rises above it.
+_SOUND_LEVEL = 10 ** (-50 / 20)
+# A quieter stretch shorter than this is a pause inside speech, such as
+# between words, so the sound on either side of it is one stretch.
+_PAUSE_MS = 100.0
+# Sound that began longer than this before a voice activity mark is line
+# noise rather than the speech the mark confirmed.
+_SEARCH_MS = 500.0
+_KEPT_MS = 2000.0
+
+
+@dataclass
 class _RealtimeItem:
     start_ms: int | None = None
     end_ms: int | None = None
@@ -27,7 +46,9 @@ class TurnClock:
     """Measure call time as the amount of caller audio received so far.
 
     Voice activity marks arrive `confirm_secs` after the speech edge they
-    confirm, so the caller's turn edges move back by that much. Outgoing
+    confirm, or later while the detector catches up with the audio, so the
+    caller's turn edges move back by that much and then to the edges of the
+    sound the mark confirmed, when the audio's loudness is known. Outgoing
     audio is placed where the phone transport wrote it, on a clock that
     starts with the first caller audio, so a quiet pause in a reply stays on
     the timeline even when no caller audio arrives during it.
@@ -38,7 +59,9 @@ class TurnClock:
         self._first_heard: float | None = None
         self.heard_ms = 0.0
         self._spans: list[_Span] = []
+        self._sounds: deque[_Sound] = deque()
         self._onset_ms: float | None = None
+        self._unplaced: _Span | None = None
         self._offset_ms: float | None = None
         self._playback_end_ms = 0.0
         self._realtime: dict[str, _RealtimeItem] = {}
@@ -48,9 +71,19 @@ class TurnClock:
         if self._first_heard is None:
             self._first_heard = self._now()
 
-    def hear(self, num_frames: int, sample_rate: int) -> None:
+    def hear(
+        self, num_frames: int, sample_rate: int, level: float | None = None
+    ) -> None:
+        """Count caller audio; `level` is its RMS as a fraction of full scale."""
         self.begin()
+        start = self.heard_ms
         self.heard_ms += num_frames * 1000 / sample_rate
+        if level is None:
+            self._sounds.clear()
+            return
+        self._sounds.append(_Sound(start, self.heard_ms, level >= _SOUND_LEVEL))
+        while self._sounds[0].end_ms < self.heard_ms - _KEPT_MS:
+            self._sounds.popleft()
 
     def call_ms(self) -> float:
         """Call time now, on the clock that starts with the first caller audio."""
@@ -90,6 +123,36 @@ class TurnClock:
     def _before(self, confirm_secs: float) -> float:
         return max(0.0, self.heard_ms - confirm_secs * 1000)
 
+    def _stretches(self) -> list[tuple[float, float]]:
+        """Loud stretches of the kept caller audio, oldest first."""
+        stretches: list[tuple[float, float]] = []
+        for sound in self._sounds:
+            if not sound.loud:
+                continue
+            if stretches and sound.start_ms - stretches[-1][1] < _PAUSE_MS:
+                stretches[-1] = (stretches[-1][0], sound.end_ms)
+            else:
+                stretches.append((sound.start_ms, sound.end_ms))
+        return stretches
+
+    def _sound_start(self, mark_ms: float) -> float:
+        """Where the sound at `mark_ms`, or the next sound after it, began."""
+        for start, end in self._stretches():
+            if end <= mark_ms:
+                continue
+            # Sound running into the oldest kept audio may have begun before it.
+            if start < mark_ms - _SEARCH_MS or 0 < start <= self._sounds[0].start_ms:
+                break
+            return start
+        return mark_ms
+
+    def _sound_end(self, mark_ms: float) -> float:
+        """Where the last sound that began by `mark_ms` ended."""
+        ends = [end for start, end in self._stretches() if start <= mark_ms]
+        if not ends or ends[-1] >= self.heard_ms:
+            return mark_ms
+        return ends[-1]
+
     def _latest(self, speaker: Speaker) -> _Span | None:
         return next(
             (span for span in reversed(self._spans) if span.speaker == speaker), None
@@ -100,14 +163,19 @@ class TurnClock:
         return span if span is not None and span.end_ms is None else None
 
     def speech_started(self, confirm_secs: float) -> None:
-        if self._open("caller") is not None:
+        span = self._open("caller")
+        if span is not None:
             self._offset_ms = None
+            if span is self._unplaced:
+                onset = self._sound_start(self._before(confirm_secs))
+                span.start_ms = min(span.start_ms, onset)
+            self._unplaced = None
         elif self._onset_ms is None:
-            self._onset_ms = self._before(confirm_secs)
+            self._onset_ms = self._sound_start(self._before(confirm_secs))
 
     def speech_stopped(self, confirm_secs: float) -> None:
         if self._open("caller") is not None:
-            self._offset_ms = self._before(confirm_secs)
+            self._offset_ms = self._sound_end(self._before(confirm_secs))
         else:
             self._onset_ms = None
 
@@ -117,9 +185,15 @@ class TurnClock:
         start = self.heard_ms
         if speaker == "assistant":
             start = max(start, self._playback_end_ms)
-        if speaker == "caller" and self._onset_ms is not None:
-            start, self._onset_ms = self._onset_ms, None
-        self._spans.append(_Span(speaker, start))
+        span = _Span(speaker, start)
+        if speaker == "caller":
+            if self._onset_ms is None:
+                # The turn can open before the voice activity mark that
+                # confirmed its speech reaches the clock; the mark places it.
+                self._unplaced = span
+            else:
+                span.start_ms, self._onset_ms = self._onset_ms, None
+        self._spans.append(span)
 
     def stopped(self, speaker: Speaker) -> None:
         span = self._open(speaker)

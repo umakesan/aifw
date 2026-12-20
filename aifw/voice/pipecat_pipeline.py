@@ -6,12 +6,14 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from typing import Any, cast
 
+import numpy as np
 from loguru import logger
 from pipecat.frames.frames import (
     BotStoppedSpeakingFrame,
     EndFrame,
     Frame,
     InputAudioRawFrame,
+    InterruptionFrame,
     MetricsFrame,
     OutputAudioRawFrame,
     VADUserStartedSpeakingFrame,
@@ -110,6 +112,12 @@ async def _provider_socket(
     return _CheckedSocket(socket, lambda: authorize(url))
 
 
+def _level(pcm: bytes) -> float:
+    """RMS of 16-bit PCM as a fraction of full scale."""
+    samples = np.frombuffer(pcm, dtype="<i2").astype(np.float64)
+    return float(np.sqrt(np.mean(samples**2))) / 32768 if samples.size else 0.0
+
+
 class _AudioClock(FrameProcessor):
     """Count caller audio as it enters and note voice activity on that count."""
 
@@ -120,7 +128,7 @@ class _AudioClock(FrameProcessor):
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
         if isinstance(frame, InputAudioRawFrame):
-            self.clock.hear(frame.num_frames, frame.sample_rate)
+            self.clock.hear(frame.num_frames, frame.sample_rate, _level(frame.audio))
         elif direction == FrameDirection.UPSTREAM:
             if isinstance(frame, VADUserStartedSpeakingFrame):
                 self.clock.speech_started(frame.start_secs)
@@ -209,21 +217,53 @@ class _ReplyEnd(FrameProcessor):
         await self.push_frame(frame, direction)
 
 
+_PIPECAT = "pipecat."
+
+
+def _pipecat_switches() -> list[tuple[str, bool]]:
+    """The host's Loguru switches that decide whether Pipecat logs."""
+    # Loguru has no public reader for what enable and disable set. Its core
+    # keeps (dotted prefix, enabled) pairs, deepest first, under its lock.
+    core = cast(Any, logger)._core
+    with core.lock:
+        return [
+            (name, enabled)
+            for name, enabled in core.activation_list
+            if name.startswith(_PIPECAT) or _PIPECAT.startswith(name)
+        ]
+
+
+def _restore_pipecat(switches: list[tuple[str, bool]]) -> None:
+    """Set Pipecat's logging back to `switches`, through Loguru's own calls."""
+    on = next(
+        (enabled for name, enabled in switches if _PIPECAT.startswith(name)), True
+    )
+    (logger.enable if on else logger.disable)("pipecat")
+    # A module's switch is kept only where it differs from its parent's, so
+    # parents go first.
+    for name, enabled in sorted(switches, key=lambda switch: switch[0].count(".")):
+        if name.startswith(_PIPECAT) and name != _PIPECAT:
+            (logger.enable if enabled else logger.disable)(name[:-1])
+
+
 class _QuietPipecat:
     """Silence Pipecat's logs, which can hold the caller's words, during calls.
 
-    Loguru has no per-call switch, so the silence lasts while any call runs
-    and Pipecat logging is turned back on when the last call ends.
+    Loguru has no per-call switch, so the silence lasts while any call runs.
+    When the last call ends, Pipecat logs again only where the host had
+    let it log before the first call began.
     """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._calls = 0
+        self._host: list[tuple[str, bool]] = []
 
     @contextmanager
     def during_call(self) -> Iterator[None]:
         with self._lock:
             if self._calls == 0:
+                self._host = _pipecat_switches()
                 logger.disable("pipecat")
             self._calls += 1
         try:
@@ -232,7 +272,7 @@ class _QuietPipecat:
             with self._lock:
                 self._calls -= 1
                 if self._calls == 0:
-                    logger.enable("pipecat")
+                    _restore_pipecat(self._host)
 
 
 _QUIET = _QuietPipecat()
@@ -320,6 +360,7 @@ def _live(session: VoiceSession, clock: TurnClock, report: CallUsage | None = No
 
 def _step(session: VoiceSession, usage: Mapping[str, CallUsage]):
     from pipecat.audio.vad.silero import SileroVADAnalyzer
+    from pipecat.audio.vad.vad_analyzer import VADParams
     from pipecat.processors.frameworks.langchain import LangchainProcessor
     from pipecat.services.sarvam.stt import SarvamRealtimeSTTService
     from pipecat.services.sarvam.tts import SarvamTTSService
@@ -342,10 +383,50 @@ def _step(session: VoiceSession, usage: Mapping[str, CallUsage]):
             )
 
     class TTS(SarvamTTSService):
+        """Pass an interruption on to the phone before replacing the provider socket.
+
+        When the caller interrupts the reply, Pipecat drops the reply's audio,
+        stops reading the Sarvam socket, closes it and opens a new one, and only
+        then passes the interruption on, so the caller would keep hearing the
+        reply while Sarvam answers the close and the new connection. The
+        interruption goes on once the old socket can deliver no more audio,
+        before the close.
+        """
+
+        _interruption: InterruptionFrame | None = None
+        _passed_on: InterruptionFrame | None = None
+
         async def _websocket_connect(self, uri, **kwargs):
             return await _provider_socket(
                 uri, check_tts, usage.get("voice.tts"), **kwargs
             )
+
+        async def process_frame(self, frame: Frame, direction: FrameDirection):
+            if not (
+                isinstance(frame, InterruptionFrame)
+                and direction == FrameDirection.DOWNSTREAM
+            ):
+                await super().process_frame(frame, direction)
+                return
+            self._interruption = frame
+            try:
+                await super().process_frame(frame, direction)
+            finally:
+                self._interruption = self._passed_on = None
+
+        async def _disconnect_websocket(self):
+            # Sarvam's _disconnect has already cancelled the socket's receive task.
+            frame, self._interruption = self._interruption, None
+            if frame is not None:
+                self._passed_on = frame
+                await super().push_frame(frame, FrameDirection.DOWNSTREAM)
+            await super()._disconnect_websocket()
+
+        async def push_frame(
+            self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM
+        ):
+            if frame is not self._passed_on:
+                await super().push_frame(frame, direction)
 
     language = Language(session.plan.language)
     stt = STT(
@@ -374,7 +455,12 @@ def _step(session: VoiceSession, usage: Mapping[str, CallUsage]):
         ]
 
     reply = session.models.chat_model("voice.reply", "call_text", prepare=messages)
-    return stt, SileroVADAnalyzer(), LangchainProcessor(reply), tts
+    # A caller who talks over the reply must silence it within 300 ms.
+    # Pipecat's volume gate reads a 400 ms loudness window and Silero adds a
+    # frame or two, so speech is confirmed on Silero's confidence alone after
+    # two 32 ms frames.
+    vad = SileroVADAnalyzer(params=VADParams(start_secs=0.064, min_volume=0.0))
+    return stt, vad, LangchainProcessor(reply), tts
 
 
 def _collect_usage(service: FrameProcessor, report: CallUsage) -> None:

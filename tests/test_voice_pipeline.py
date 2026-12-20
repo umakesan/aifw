@@ -182,10 +182,12 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
                 stt_events.append(data.get("event", ""))
                 if data.get("event") == "speech_end":
                     await ws.send_json(
+                        # Sarvam's realtime final names its words `text` and, for a
+                        # fixed language_code, sends no language field.
                         {
                             "event": "transcript.final",
-                            "transcript": CALLER,
-                            "language_code": "kn-IN",
+                            "utterance_idx": stt_events.count("speech_end") - 1,
+                            "text": CALLER,
                         }
                     )
                 elif data.get("event") == "ping":
@@ -456,6 +458,45 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
             [record.record["message"] for record in records],
             ["made-up line after the calls"],
         )
+
+    def test_pipecat_logs_stay_where_the_host_switched_them_off(self):
+        from loguru import logger
+
+        from aifw.voice.pipecat_pipeline import _QUIET
+
+        records: list[str] = []
+        sink = logger.add(records.append, level="DEBUG", filter="pipecat")
+
+        def logger_in(module):
+            return FunctionType(
+                (lambda text: pipecat_logger.debug(text)).__code__,  # noqa: F821
+                {"__name__": module, "pipecat_logger": logger},
+            )
+
+        transport, service = (
+            logger_in("pipecat.transports.synthetic"),
+            logger_in("pipecat.services.synthetic"),
+        )
+        try:
+            for switched_off in ("pipecat", "pipecat.services"):
+                with self.subTest(switched_off=switched_off):
+                    records.clear()
+                    logger.disable(switched_off)
+                    try:
+                        with _QUIET.during_call():
+                            service("made-up words in the call")
+                        transport("made-up transport line after the call")
+                        service("made-up service line after the call")
+                    finally:
+                        logger.enable(switched_off)
+                    self.assertEqual(
+                        [record.record["message"] for record in records],
+                        []
+                        if switched_off == "pipecat"
+                        else ["made-up transport line after the call"],
+                    )
+        finally:
+            logger.remove(sink)
 
     async def test_deadline_and_fatal_error_end_the_call_as_failed(self):
         from pipecat.frames.frames import EndFrame, StartFrame

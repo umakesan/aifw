@@ -143,6 +143,32 @@ def _located(
         return None
 
 
+def _lines(
+    result: Any, page_no: int, height: float, area: Any
+) -> list[tuple[str, Any]]:
+    """The text lines Docling read inside `area` on a page, top to bottom.
+
+    Docling's layout model can join lines printed one under another into one
+    item whose area covers them all; the lines its OCR read keep their own.
+    """
+    lines: dict[tuple[str, float, float, float, float], tuple[str, Any]] = {}
+    for page in getattr(result, "pages", None) or ():
+        layout = getattr(getattr(page, "predictions", None), "layout", None)
+        if getattr(page, "page_no", None) != page_no or layout is None:
+            continue
+        for cluster in layout.clusters:
+            for cell in cluster.cells:
+                box = cell.rect.to_bounding_box().to_top_left_origin(height)
+                across, down = (box.l + box.r) / 2, (box.t + box.b) / 2
+                if (
+                    cell.text.strip()
+                    and area.l <= across <= area.r
+                    and area.t <= down <= area.b
+                ):
+                    lines[(cell.text, box.l, box.t, box.r, box.b)] = (cell.text, box)
+    return sorted(lines.values(), key=lambda line: (line[1].t, line[1].l))
+
+
 class DoclingReader:
     def __init__(self, converter: Any = None, *, artifacts_path: Path | None = None):
         self._converter = converter
@@ -212,15 +238,23 @@ class DoclingReader:
                 for position in getattr(item, "prov", ()):
                     page = document.pages[position.page_no]
                     box = position.bbox.to_top_left_origin(page.size.height)
-                    found = _located(
-                        source,
-                        position.page_no,
-                        text,
-                        (box.l, box.t, box.r, box.b),
-                        (0, 0, page.size.width, page.size.height),
-                    )
-                    if found is not None:
-                        output.append(found)
+                    parts = [(text, box)]
+                    if extension != "pdf":
+                        lines = _lines(result, position.page_no, page.size.height, box)
+                        # Each line comes first with its own area; the joined
+                        # item stays for a value that runs across its lines.
+                        if len(lines) > 1:
+                            parts = [*lines, (text, box)]
+                    for words, area in parts:
+                        found = _located(
+                            source,
+                            position.page_no,
+                            words,
+                            (area.l, area.t, area.r, area.b),
+                            (0, 0, page.size.width, page.size.height),
+                        )
+                        if found is not None:
+                            output.append(found)
             return tuple(output)
         except (AttributeError, KeyError, TypeError, RuntimeError, ValueError):
             raise ReaderError("Docling could not read the source") from None
