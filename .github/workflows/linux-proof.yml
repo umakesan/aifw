@@ -1,0 +1,37 @@
+name: Full Linux proof
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/linux-proof.yml'
+      - 'scripts/linux-proof/**'
+      - 'scripts/precheckin'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  precheckin:
+    name: Pre-check-in and loopback TypeScript
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          # Prove the reviewed head rather than GitHub's temporary merge commit.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Run isolated Linux proof
+        run: |
+          evidence=$(mktemp -d "$RUNNER_TEMP/linux-proof-evidence.XXXXXXXX")
+          echo "PROOF_EVIDENCE=$evidence" >> "$GITHUB_ENV"
+          bash scripts/linux-proof/run "$GITHUB_WORKSPACE" "$evidence"
+      - name: Keep synthetic proof results
+        if: ${{ always() && env.PROOF_EVIDENCE != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-proof-evidence
+          path: ${{ env.PROOF_EVIDENCE }}/
+          retention-days: 7

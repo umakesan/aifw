@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# != 2 ]]; then
+    echo 'Usage: bash scripts/linux-proof/run CHECKOUT EVIDENCE_DIR' >&2
+    exit 2
+fi
+recipe=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+checkout=$(git -C "$1" rev-parse --show-toplevel)
+commit=$(git -C "$checkout" rev-parse HEAD)
+if [[ $(git -C "$checkout" rev-parse --is-shallow-repository) != false ]]; then
+    echo 'Use a full checkout so gitleaks can scan commit history.' >&2
+    exit 2
+fi
+if [[ -n $(git -C "$checkout" status --porcelain --untracked-files=no) ]]; then
+    echo 'Commit tracked changes first. The runner proves the checked-out commit.' >&2
+    exit 2
+fi
+if ! evidence=$(cd -- "$2" && pwd -P) || [[ "$evidence/" == "$checkout/"* || -n $(ls -A -- "$evidence") ]]; then
+    echo 'Use an empty evidence directory outside the source checkout.' >&2
+    exit 2
+fi
+
+# A bundle transports only the checked-out commit and its ancestry, not other branch refs or Git configuration.
+context=$(docker context inspect --format '{{.Endpoints.docker.Host}}' "$(docker context show)")
+if [[ ${DOCKER_HOST:-$context} != unix://* || "$context" != unix://* ]]; then
+    echo 'Use a local Docker engine. The source bundle must not be sent to a remote daemon.' >&2
+    exit 2
+fi
+docker version --format 'Docker server: {{.Server.Version}}'
+
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/linux-proof.XXXXXXXX")
+run_id=$(printf '%s' "${scratch##*.}" | tr '[:upper:]' '[:lower:]')
+name="linux-proof-$run_id"
+image="${name}:local"
+cleanup() {
+    docker container rm -f "${name}-stage" "${name}-prove" "${name}-results" >/dev/null 2>&1 || true
+    docker volume rm "$name" >/dev/null 2>&1 || true
+    docker image rm "$image" >/dev/null 2>&1 || true
+    rm -rf -- "$scratch"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+git -C "$checkout" bundle create "$scratch/checkout.bundle" HEAD
+chmod a+r "$scratch/checkout.bundle"
+docker build --platform linux/amd64 --tag "$image" "$recipe" 2>&1 | tee "$evidence/image.log"
+docker volume create "$name" >/dev/null
+state="type=volume,source=$name,target=/state"
+stage_status=0 proof_status=0 export_status=0
+docker run --rm --name "${name}-stage" --platform linux/amd64 --mount "$state" \
+    --mount "type=bind,source=$scratch/checkout.bundle,target=/checkout.bundle,readonly" \
+    "$image" stage "$commit" 2>&1 | tee "$evidence/stage.log" || stage_status=$?
+if (( stage_status == 0 )); then
+    docker run --rm --name "${name}-prove" --platform linux/amd64 --network none --mount "$state" \
+        "$image" prove 2>&1 | tee "$evidence/proof.log" || proof_status=$?
+fi
+
+# Export through stdout so the container needs no writable host directory or matching UID.
+docker run --rm --name "${name}-results" --platform linux/amd64 --network none \
+    --mount "$state,readonly" --entrypoint tar "$image" -C /evidence -cf - . \
+    | (umask 077; tar -xf - --no-same-owner --no-same-permissions -C "$evidence") || export_status=$?
+(( stage_status == 0 && proof_status == 0 && export_status == 0 ))

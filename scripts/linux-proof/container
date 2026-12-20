@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY=/proof/osv
+export HF_HOME=/proof/huggingface
+export HF_HUB_DISABLE_IMPLICIT_TOKEN=1
+export HF_HUB_DISABLE_TELEMETRY=1
+export TOKENIZERS_PARALLELISM=false
+export E5_REVISION=d128750597153bb5987e10b1c3493a34e5a4502a
+
+stage() {
+    git clone --quiet --no-checkout /checkout.bundle /proof/source
+    cd /proof/source
+    git checkout --quiet --detach "$1"
+    git rev-parse HEAD | tee /evidence/commit.txt
+    if ! grep -q PRECHECKIN_SEMGREP_RULES scripts/precheckin; then
+        echo 'The source checkout needs the precheckin support for staged Semgrep rules. Rebase onto the runner change first.' >&2
+        exit 1
+    fi
+
+    # Hard links preserve installed files when the disposable package cache is removed.
+    UV_CACHE_DIR=/proof/uv-cache uv sync --locked --all-packages --all-extras --link-mode hardlink \
+        --python /usr/local/bin/python3.11
+    rm -rf /proof/uv-cache
+    npm --prefix clients/typescript ci --no-audit --no-fund
+    .venv/bin/docling-tools models download -o /proof/docling layout tableformer rapidocr
+    .venv/bin/python - <<'PY'
+import os
+from huggingface_hub import snapshot_download
+
+snapshot_download(
+    "intfloat/multilingual-e5-base",
+    revision=os.environ["E5_REVISION"],
+    local_dir="/proof/e5",
+    allow_patterns=[
+        "config.json", "modules.json", "1_Pooling/config.json", "model.safetensors",
+        "sentence_bert_config.json", "sentencepiece.bpe.model", "special_tokens_map.json",
+        "tokenizer.json", "tokenizer_config.json",
+    ],
+)
+PY
+    printf '%s\n' "$E5_REVISION" > /evidence/e5-revision.txt
+    curl -fsSL https://semgrep.dev/c/p/default -o /proof/semgrep-default.yml
+    sha256sum /proof/semgrep-default.yml > /evidence/semgrep-rules.sha256
+    local osv_status=0
+    osv-scanner scan source --offline --offline-vulnerabilities --download-offline-databases \
+        -L uv.lock -L clients/typescript/package-lock.json || osv_status=$?
+    # The unmodified gate reports vulnerabilities from this snapshot in the offline phase.
+    if (( osv_status > 1 )); then
+        exit "$osv_status"
+    fi
+}
+
+invoice() (
+    python -m uvicorn examples.shop_invoice.http_service:app --host 127.0.0.1 --port 0 \
+        > /evidence/invoice-service.log 2>&1 &
+    local service=$! base=''
+    trap 'kill "$service" 2>/dev/null || true; wait "$service" 2>/dev/null || true' EXIT
+    for (( attempt = 0; attempt < 300; attempt++ )); do
+        base=$(sed -nE 's/.*Uvicorn running on (http:\/\/127\.0\.0\.1:[0-9]+).*/\1/p' \
+            /evidence/invoice-service.log)
+        [[ -n "$base" ]] && break
+        kill -0 "$service" 2>/dev/null || break
+        sleep 0.1
+    done
+    if [[ -z "$base" ]]; then
+        cat /evidence/invoice-service.log >&2
+        return 1
+    fi
+    AIFW_TEST_HTTP_URL="$base" QUEST_TEST_HTTP_URL="$base" npm --prefix clients/typescript test
+)
+
+prove() {
+    cd /proof/source
+    export PATH="$PWD/.venv/bin:$PATH"
+    export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 SEMGREP_ENABLE_VERSION_CHECK=false
+    export PRECHECKIN_SEMGREP_RULES=/proof/semgrep-default.yml
+    export AIFW_RUN_VOICE=1 QUEST_RUN_VOICE=1
+    export AIFW_DOCLING_ASSETS=/proof/docling QUEST_DOCLING_ASSETS=/proof/docling
+    export AIFW_E5_MODEL_DIR=/proof/e5 QUEST_E5_MODEL_DIR=/proof/e5
+    export AIFW_E5_REVISION="$E5_REVISION" QUEST_E5_REVISION="$E5_REVISION"
+    export AIFW_TEST_PG_DSN=postgresql://postgres@127.0.0.1:5432/proof
+    export QUEST_TEST_PG_DSN="$AIFW_TEST_PG_DSN"
+    # Nested clean-copy scenarios come from git archive, which has no node_modules.
+    export AIFW_TS_MODULES="$PWD/clients/typescript/node_modules"
+    export QUEST_TS_MODULES="$AIFW_TS_MODULES"
+    python --version
+    node --version
+    espeak-ng --voices=kn
+    initdb -D /proof/db --auth=trust > /evidence/postgres-init.log
+    trap 'pg_ctl -D /proof/db -m fast -w stop' EXIT
+    pg_ctl -D /proof/db -l /proof/db/server.log \
+        -o '-h 127.0.0.1 -k /proof/db -p 5432' -w start
+    createdb -U postgres -h 127.0.0.1 proof
+    psql "$AIFW_TEST_PG_DSN" -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION vector' \
+        -c "SELECT extversion FROM pg_extension WHERE extname = 'vector'" | tee /evidence/pgvector.log
+
+    local gate_status=0 invoice_status=0
+    python scripts/precheckin --json /evidence/precheckin.json --logs /evidence/checks \
+        | tee /evidence/precheckin.log || gate_status=$?
+    invoice | tee /evidence/invoice.log || invoice_status=$?
+    printf 'Pre-check-in exit: %s\nTypeScript exit: %s\n' "$gate_status" "$invoice_status" \
+        | tee /evidence/exits.txt
+    (( gate_status == 0 && invoice_status == 0 ))
+}
+
+case "$1" in
+    stage) stage "$2" ;;
+    prove) prove ;;
+    *) echo 'Expected stage or prove' >&2; exit 2 ;;
+esac
