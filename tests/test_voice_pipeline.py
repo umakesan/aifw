@@ -462,7 +462,7 @@ class VoicePipelineTest(unittest.IsolatedAsyncioTestCase):
     def test_pipecat_logs_stay_where_the_host_switched_them_off(self):
         from loguru import logger
 
-        from aifw.voice.pipecat_pipeline import _QUIET
+        from quest_framework.voice.pipecat_pipeline import _QUIET
 
         records: list[str] = []
         sink = logger.add(records.append, level="DEBUG", filter="pipecat")
