@@ -147,7 +147,15 @@ class Design(unittest.TestCase):
         rows = table((ROOT / "docs/direct-connectors.md").read_text())
         self.assertCountEqual(
             [row[0] for row in rows],
-            ["Docling", "Datalab Convert", "Exotel", "Sarvam", "Silero", "GPT Live"],
+            [
+                "Docling",
+                "pdfplumber",
+                "Datalab Convert",
+                "Exotel",
+                "Sarvam",
+                "Silero",
+                "GPT Live",
+            ],
         )
         for connector, tool, reason, boundary in rows:
             with self.subTest(connector=connector):
