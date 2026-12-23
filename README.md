@@ -48,7 +48,7 @@ A product loads its installation from one TOML settings file with `quest_framewo
 
 To meter calls and enforce the monthly limit, pass a usage sink to `load_installation`. `quest_framework.usage_postgres.PostgresUsageSink` keeps content-free usage rows in the product's own PostgreSQL database and needs only the `quest-framework[usage]` extra, not the LangGraph kit. Prices are keyed by service. Model calls and Voice services use the installation's meter, and `DatalabReader` uses it when the product passes `meter=installation.meter`. Each call reserves its price's upper charge and releases the reservation when the call ends, whatever the outcome.
 
-The pre-check-in dependency scan reads the local OSV database and checks both the Python and TypeScript lockfiles. Stage the public database separately with `osv-scanner scan source --offline --offline-vulnerabilities --download-offline-databases -L uv.lock -L clients/typescript/package-lock.json`. Set `OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY` to a task-local cache when running in an isolated checkout.
+The pre-check-in dependency scan reads the local OSV database and checks both the Python and TypeScript lockfiles. Stage the public database separately with `osv-scanner scan source --offline --offline-vulnerabilities --download-offline-databases -L uv.lock -L clients/typescript/package-lock.json`. Set `OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY` to a task-local cache when running in an isolated checkout. `osv-scanner.toml` beside `uv.lock` holds owner-approved exceptions, each for one advisory with its reason and end date; every other finding still blocks.
 
 ## Migrating from aifw 0.1.0
 

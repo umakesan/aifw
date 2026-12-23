@@ -1,0 +1,17 @@
+# Dated exceptions for the pre-check-in dependency scan. osv-scanner reads this
+# file because it sits beside uv.lock. Each entry names one advisory only; every
+# other finding still blocks the gate. Remove an entry once a fixed version is
+# locked, and never extend one without the owner's approval.
+
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+# osv-scanner stops ignoring the advisory at the start of this date (UTC).
+ignoreUntil = 2027-01-15
+reason = """\
+Pillow 13.0.0 is the newest release and every version up to it is affected; \
+the fix is merged upstream and ships in Pillow 13.1.0, due 2 January 2027. \
+The flaw is in ImageMath integer division and modulo, which neither this \
+project nor its locked dependencies call. The project owner approved this \
+exception until 15 January 2027. Upgrade Pillow and delete this entry once \
+13.1.0 is published.\
+"""
