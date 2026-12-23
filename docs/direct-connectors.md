@@ -19,6 +19,7 @@ Install the `pdfplumber` extra to use `PdfplumberReader` from
 first-column row-start regular expression for the source layout, then call
 `read(source, password=...)` when needed. The password is passed only to that
 read. The reader returns page quotes, not parsed transaction values. It needs
-vertical table rules and a text layer; an image-only page raises
-`ReaderError("cannot read: scanned page")`. Missing table headers or boundaries
-also raise `ReaderError` rather than inventing rows.
+a text layer and vertical column rules. The first and last columns can have
+open sides when a horizontal rule beneath the headings marks the table width.
+An image-only page raises `ReaderError("cannot read: scanned page")`. Missing
+table headers or boundaries also raise `ReaderError` rather than inventing rows.

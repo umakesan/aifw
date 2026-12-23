@@ -47,6 +47,26 @@ class PdfplumberReaderTests(unittest.TestCase):
         self.assertGreater(rows[-1].page, 1)
         self.assertNotIn("STATEMENT SUMMARY", rows[-1].quote)
 
+    def test_statement_with_only_interior_rules_keeps_both_outer_cells(self) -> None:
+        """HDFC-style open sides still need the first and last column in each quote."""
+        reader = PdfplumberReader(
+            header_words=("Date", "Narration"), row_start=r"^\d{2}/\d{2}/\d{2}$"
+        )
+        rows = reader.read(source("statement-open-sides.pdf"))
+        self.assertEqual(
+            [(row.page, row.quote) for row in rows],
+            [
+                (
+                    1,
+                    "01/07/24 NEFT ACME WIDGETS SALARY 0000000012345678 01/07/24 58,944.05 98,235.64",
+                ),
+                (
+                    2,
+                    "02/07/24 NACH POWER BILL 0000000012345679 02/07/24 992.61 97,243.03",
+                ),
+            ],
+        )
+
     def test_wrapped_text_keeps_its_leading_space_inside_table(self) -> None:
         reader = PdfplumberReader(
             header_words=("Date", "Description", "Balance"),
