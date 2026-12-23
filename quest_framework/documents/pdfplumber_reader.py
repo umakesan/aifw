@@ -72,28 +72,47 @@ class PdfplumberReader:
             if all(
                 any(h in w["text"].casefold() for w in group) for h in self.header_words
             ):
-                headers = group
+                headers = [w for w in words if abs(w["top"] - anchor["top"]) <= 3]
                 break
         if not headers:
             raise ReaderError("transaction table header not found")
         top = min(w["top"] for w in headers)
+        header_bottom = max(w["bottom"] for w in headers)
         rules = [
             line
             for line in page.lines
             if abs(line["x0"] - line["x1"]) < 0.5
             and line["top"] <= top
-            and line["bottom"] > max(w["bottom"] for w in headers)
+            and line["bottom"] > header_bottom
         ]
-        if len(rules) < 2:
-            raise ReaderError("transaction table boundaries not found")
         edges = sorted({round(line["x0"], 1) for line in rules})
+        if len(edges) < 2:
+            raise ReaderError("transaction table boundaries not found")
         bottom = min(line["bottom"] for line in rules)
+        underline = min(
+            (
+                line
+                for line in page.lines
+                if abs(line["top"] - line["bottom"]) < 0.5
+                and header_bottom <= line["top"] < bottom
+                and round(line["x0"], 1) <= edges[0]
+                and round(line["x1"], 1) >= edges[-1]
+            ),
+            key=lambda line: line["top"],
+            default=None,
+        )
+        if underline is not None:
+            # Widen an open side only when the header puts a column there, not
+            # just because a horizontal rule extends past an existing border.
+            left, right = underline["x0"], underline["x1"]
+            heading_x = [(w["x0"] + w["x1"]) / 2 for w in headers]
+            if any(left <= x < edges[0] for x in heading_x):
+                edges.insert(0, left)
+            if any(edges[-1] <= x < right for x in heading_x):
+                edges.append(right)
         lines: list[list[Any]] = []
         for word in sorted(words, key=lambda w: (w["top"], w["x0"])):
-            if (
-                word["top"] <= max(w["bottom"] for w in headers)
-                or word["bottom"] > bottom
-            ):
+            if word["top"] <= header_bottom or word["bottom"] > bottom:
                 continue
             if not lines or abs(word["top"] - lines[-1][0]["top"]) > 2:
                 lines.append([])
