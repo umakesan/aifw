@@ -4,6 +4,8 @@ import json
 import unittest
 from pathlib import Path
 
+from quest_framework.core.contracts import Field
+from quest_framework.core.proofs import check_proofs
 from quest_framework.documents import SourceRef
 from quest_framework.documents.pdfplumber_reader import PdfplumberReader
 from quest_framework.documents.readers import ReaderError
@@ -54,6 +56,19 @@ class PdfplumberReaderTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0].page, 1)
         self.assertEqual(rows[0].quote, "01/01/26 PAYMENT TO SAMPLE SHOP 100.00")
+
+    def test_row_words_pass_existing_proof_check(self) -> None:
+        reader = PdfplumberReader(
+            header_words=("Date", "Description", "Balance"),
+            row_start=r"^\d{2}/\d{2}/\d{2}$",
+        )
+        rows = reader.read(source("wrapped.pdf"))
+        field = Field[str](
+            status="found", value="SAMPLE SHOP", raw="SAMPLE SHOP", proofs=(rows[0],)
+        )
+        result = check_proofs({"description": field}, rows)
+        self.assertEqual(result.checked, 1)
+        self.assertEqual(result.failed, {})
 
     def test_password_is_supplied_only_for_the_read(self) -> None:
         encrypted = source("encrypted.pdf")
